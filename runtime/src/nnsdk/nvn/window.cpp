@@ -6,6 +6,8 @@
 #include <android/native_window.h>
 #else
 #include <SDL3/SDL_vulkan.h>
+
+#include "linux/overlay.h"
 #endif
 #include <pthread.h>
 
@@ -177,6 +179,9 @@ bool build_swapchain(nvn::Window& w) {
         }
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         if (c->present_fences && vkCreateFence(c->device, &fi, nullptr, &w.images[i].released) != VK_SUCCESS) return false;
+#ifndef __ANDROID__
+        if (!nvn::overlay::create_target(w.images[i], w.format, w.extent)) return false;
+#endif
     }
 
     NVN_LOG("swapchain %ux%u, %u imágenes, formato %d, present fences %d\n",
@@ -189,6 +194,9 @@ void destroy_swapchain(nvn::Window& w) {
     if (!c) return;
     for (auto& image : w.images) {
         if (image.pending) vkWaitForFences(c->device, 1, &image.released, VK_TRUE, UINT64_MAX);
+#ifndef __ANDROID__
+        nvn::overlay::destroy_target(image);
+#endif
         vkDestroyFence(c->device, image.released, nullptr);
         vkDestroySemaphore(c->device, image.ready, nullptr);
     }
@@ -697,6 +705,9 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
         vkCmdClearColorImage(slot.cmd, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);
     }
     hud::record(slot.hud, slot.cmd, target.image, w.extent, w.format);
+#ifndef __ANDROID__
+    overlay::record(slot.cmd, w, target.image);
+#endif
     const auto final_layout = slot.probe.record(slot.cmd, t, crop, w, target.image, path);
     present_image_barrier(slot.cmd, target.image, final_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     if ((r = vkEndCommandBuffer(slot.cmd)) != VK_SUCCESS ||

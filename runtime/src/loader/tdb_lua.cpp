@@ -18,7 +18,9 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#ifdef __ANDROID__
 #include <jni.h>
+#endif
 #include <lua.hpp>
 #include <memory>
 #include <mutex>
@@ -717,6 +719,7 @@ void on_player_update(uintptr_t context, uintptr_t manager) {
   }
 }
 
+#ifdef __ANDROID__
 // For the MOD UI button: 0 no Lua runtime (no scripts installed), 1 scripts loaded but not running yet (they start
 // with the game's first frame in a village or quest), 2 running
 extern "C" JNIEXPORT jint JNICALL Java_io_github_iamwilmar_mhriseport_ModUi_nativeRuntime(JNIEnv *, jclass) {
@@ -752,6 +755,7 @@ Java_io_github_iamwilmar_mhriseport_SettingsMenu_nativeLuaReport(JNIEnv *env,
                             reinterpret_cast<const jbyte *>(text.data()));
   return result;
 }
+#endif
 
 bool run_tdb_autorun(const Module &main, const fs::path &directory) {
   try {

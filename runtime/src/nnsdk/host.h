@@ -52,6 +52,18 @@ struct NnsdkText {
     int32_t length = 0;
 };
 
+// What the loader's overlay draws with (Linux, where it goes on the swapchain's own images): Vulkan handles, inside a
+// render pass already begun.
+struct NnsdkOverlayFrame {
+    struct VkInstance_T* instance;
+    struct VkPhysicalDevice_T* gpu;
+    struct VkDevice_T* device;
+    struct VkQueue_T* queue;
+    uint32_t queue_family;
+    struct VkRenderPass_T* render_pass;
+    struct VkCommandBuffer_T* commands;
+};
+
 struct NnsdkHost {
     // El juego exporta su propio allocator: lo que libnnsdk le devuelva y él libere va por aquí.
     void* (*game_malloc)(size_t);
@@ -82,6 +94,9 @@ struct NnsdkHost {
     // El teclado (NnsdkText); nullptr en la terminal: nombre.txt o "Flip", como antes.
     NnsdkText* text_input;
     void (*ask_text)(NnsdkText*);
+    // The MOD UI, from the thread that presents (nullptr on Android, where it has a window of its own)
+    bool (*overlay_pending)();
+    void (*draw_overlay)(const NnsdkOverlayFrame&);
 };
 
 extern "C" void nnsdk_attach(const NnsdkHost* host);

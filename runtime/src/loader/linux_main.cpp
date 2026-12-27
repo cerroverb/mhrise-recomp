@@ -13,6 +13,11 @@
 #include "loader/pad.h"
 #include "loader/run.h"
 #include "nnsdk/rutas.h"
+#ifdef MHRISE_LUA_DEBUG
+#include <imgui.h>
+
+#include "loader/mod_ui.h"
+#endif
 
 namespace {
 
@@ -82,9 +87,76 @@ void store_window_size() {
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(g_cfg.native_window), &w, &h);
     g_window_state.size = static_cast<uint64_t>(h) << 32 | static_cast<uint32_t>(w);
+#ifdef MHRISE_LUA_DEBUG
+    mod_lua::resize_ui(static_cast<float>(w), static_cast<float>(h));
+#endif
 }
 
+#ifdef MHRISE_LUA_DEBUG
+ImGuiKey ui_key_for(Uint8 button) {
+    switch (button) {
+        case SDL_GAMEPAD_BUTTON_SOUTH: return ImGuiKey_GamepadFaceDown;
+        case SDL_GAMEPAD_BUTTON_EAST: return ImGuiKey_GamepadFaceRight;
+        case SDL_GAMEPAD_BUTTON_WEST: return ImGuiKey_GamepadFaceLeft;
+        case SDL_GAMEPAD_BUTTON_NORTH: return ImGuiKey_GamepadFaceUp;
+        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return ImGuiKey_GamepadL1;
+        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return ImGuiKey_GamepadR1;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: return ImGuiKey_GamepadDpadUp;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return ImGuiKey_GamepadDpadDown;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return ImGuiKey_GamepadDpadLeft;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return ImGuiKey_GamepadDpadRight;
+        default: return ImGuiKey_None;
+    }
+}
+
+void toggle_mod_ui() {
+    const bool open = !mod_lua::ui_visible();
+    mod_lua::show_ui(open);
+    if (open) SDL_ShowCursor();
+    else SDL_HideCursor();
+    release_pad();
+}
+
+// The MOD UI's share of the input: L3 + R3 open and close it, and it has the controller while it's open.
+bool mod_ui_event(const SDL_Event& e) {
+    static bool finger = false, sticks[2] = {};
+    switch (e.type) {
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+            const bool left = e.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK;
+            if (left || e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) {
+                sticks[left] = e.gbutton.down;
+                if (e.gbutton.down && sticks[!left]) {
+                    toggle_mod_ui();
+                    return true;
+                }
+            }
+            const bool open = mod_lua::ui_visible();
+            const ImGuiKey key = ui_key_for(e.gbutton.button);
+            if (key != ImGuiKey_None && (open || !e.gbutton.down)) mod_lua::ui_key(key, e.gbutton.down);
+            return open && e.gbutton.down;
+        }
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION: return mod_lua::ui_visible();
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED: {
+            int w = 0, h = 0;
+            SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(g_cfg.native_window), &w, &h);
+            const float x = e.tfinger.x * static_cast<float>(w), y = e.tfinger.y * static_cast<float>(h);
+            if (e.type == SDL_EVENT_FINGER_DOWN) finger = mod_lua::ui_visible() || mod_lua::ui_window_at(x, y);
+            if (finger) mod_lua::ui_touch(x, y, e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION);
+            return finger;
+        }
+        default: return false;
+    }
+}
+#endif
+
 void on_event(const SDL_Event& e) {
+#ifdef MHRISE_LUA_DEBUG
+    if (mod_ui_event(e)) return;
+#endif
     switch (e.type) {
         case SDL_EVENT_GAMEPAD_ADDED:
             if (SDL_Gamepad* pad = SDL_OpenGamepad(e.gdevice.which)) printf("[input] controller \"%s\"\n", SDL_GetGamepadName(pad));
@@ -154,6 +226,13 @@ int main(int argc, char** argv) {
     SDL_HideCursor();
     g_cfg.native_window = window;
     g_window_state.window = window;
+#ifdef MHRISE_LUA_DEBUG
+    // Scripts are in the data folder, and the font is made for the display's height, which the window takes later.
+    setenv("NIER_INTERNO", argv[1], 1);
+    const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window));
+    if (!mode) return fail("SDL_GetDesktopDisplayMode");
+    if (!mod_lua::start_ui(static_cast<float>(mode->h) * mode->pixel_density / 720)) return fail("MOD UI");
+#endif
     store_window_size();
 
     pthread_t thread;

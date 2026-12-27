@@ -127,6 +127,7 @@ extern "C" __attribute__((visibility("default"))) int _dl_find_object(void* pc, 
 #endif
 
 #ifdef MHRISE_LUA_DEBUG
+#include "loader/mod_ui.h"
 #include "loader/tdb_lua.h"
 #include "nnsdk/ini.h"
 #include <filesystem>
@@ -178,6 +179,10 @@ int nier_run(const RunConfig& cfg) {
     host.window_state = cfg.window_state;
     host.text_input = cfg.text_input;
     host.ask_text = cfg.ask_text;
+#if defined(MHRISE_LUA_DEBUG) && !defined(__ANDROID__)
+    host.overlay_pending = mod_lua::overlay_pending;
+    host.draw_overlay = mod_lua::draw_overlay;
+#endif
     host.main_base = g_main.base;
     host.main_size = g_main.size;
     host.main_text_size = (size_t{g_main.seg_off[0]} + g_main.seg_size[0] + 0xFFF) & ~size_t{0xFFF};

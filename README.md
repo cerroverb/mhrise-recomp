@@ -305,6 +305,10 @@ build/linux/mhrise <data folder>
 The data folder holds `exefs/`, `romfs/` and, for DLC, `aoc/<index>/`. A controller is needed. The menus of the Android
 app aren't there: options go in `mhr.ini`, and the hunter's name in `nombre.txt` (one line), both in the data folder.
 
+`-DMHRISE_LUA_DEBUG=ON` adds the [Lua runtime for mods](#lua-scripts), which also needs fontconfig and a Noto Sans CJK
+font. Scripts go in `<data folder>/mods/<mod name>/reframework/`, and L3 + R3 open the MOD UI. `d2d` images and typing
+into a script's text fields aren't there yet.
+
 ## Reporting a graphics bug
 
 No terminal needed. In the game, open the settings menu (the gear) → Debug → Bug report:
