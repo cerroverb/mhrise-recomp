@@ -15,10 +15,19 @@ endif()
 option(MHRISE_LUA_DEBUG "Build the read-only Lua/TDB startup debugger" OFF)
 option(MHRISE_LOADER_ONLY "Build the loader with a matching prebuilt renderer" OFF)
 set(EXTERNAL ${CMAKE_CURRENT_LIST_DIR}/external)
-if(NOT CMAKE_ANDROID_ARCH_ABI)
-  set(CMAKE_ANDROID_ARCH_ABI ${ANDROID_ABI})
+if(ANDROID)
+  if(NOT CMAKE_ANDROID_ARCH_ABI)
+    set(CMAKE_ANDROID_ARCH_ABI ${ANDROID_ABI})
+  endif()
+  add_subdirectory(${EXTERNAL}/libadrenotools adrenotools)
+else()
+  # Linux (AArch64, clang and lld): src/linux has the Android libraries that libnnsdk uses, on SDL3 and FFmpeg.
+  add_link_options(-fuse-ld=lld)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SDL3 REQUIRED IMPORTED_TARGET sdl3)
+  pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libavutil libswresample)
+  set(SPIRV_TOOLS_DIR ${CMAKE_CURRENT_LIST_DIR}/../third_party/SPIRV-Tools CACHE PATH "SPIRV-Tools sources (tools/setup.sh)")
 endif()
-add_subdirectory(${EXTERNAL}/libadrenotools adrenotools)
 
 if(NOT MHRISE_LOADER_ONLY)
 # libnnsdk.so: nuestra reimplementación del SDK de Nintendo. Todo símbolo que
@@ -40,7 +49,6 @@ add_library(nnsdk SHARED
   src/nnsdk/time.cpp
   src/nnsdk/nvn/bcn.cpp
   src/nnsdk/nvn/astc.cpp
-  src/nnsdk/nvn/driver.cpp
   src/nnsdk/nvn/perf_hint.cpp
   src/nnsdk/nvn/game_tweaks.cpp
   src/nnsdk/nvn/buffer.cpp
@@ -124,7 +132,10 @@ target_compile_options(astcenc PRIVATE -w -O2)
 target_include_directories(astcenc PUBLIC ${EXTERNAL}/astcenc)
 target_link_libraries(nnsdk PRIVATE astcenc)
 target_include_directories(nnsdk PRIVATE ${EXTERNAL}/volk)
-target_compile_definitions(nnsdk PRIVATE VK_NO_PROTOTYPES VK_USE_PLATFORM_ANDROID_KHR)
+target_compile_definitions(nnsdk PRIVATE VK_NO_PROTOTYPES)
+if(ANDROID)
+target_sources(nnsdk PRIVATE src/nnsdk/nvn/driver.cpp)
+target_compile_definitions(nnsdk PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
 target_link_libraries(nnsdk PRIVATE adrenotools android mediandk aaudio z dl)
 # FFmpeg (LGPL, solo el demuxer MP4; tools/build_ffmpeg.sh): respaldo cuando AMediaExtractor no encuentra pistas en un
 # vídeo. Sin esa carpeta se compila igual, sin el respaldo.
@@ -136,6 +147,12 @@ if(EXISTS ${FFMPEG_DIR}/lib/libavformat.a)
                                       ${FFMPEG_DIR}/lib/libavutil.a m)
 else()
   message(WARNING "third_party/ffmpeg-android not found: building without the FFmpeg video fallback (run tools/build_ffmpeg.sh)")
+endif()
+else()
+target_sources(nnsdk PRIVATE src/linux/aaudio.cpp src/linux/ndk_media.cpp src/linux/vulkan_driver.cpp)
+target_include_directories(nnsdk PRIVATE src/linux)
+target_compile_definitions(nnsdk PRIVATE MHRISE_FFMPEG=1)
+target_link_libraries(nnsdk PRIVATE PkgConfig::SDL3 PkgConfig::FFMPEG z dl)
 endif()
 # Su libc++ estática no se exporta: el juego debe usar una sola copia de libc++abi (la del loader).
 target_link_options(nnsdk PRIVATE -Wl,--exclude-libs,ALL)
@@ -198,9 +215,17 @@ endif()
 add_executable(nier_loader src/loader/main.cpp)
 target_link_libraries(nier_loader PRIVATE loader_core dl)
 
+if(ANDROID)
 # libnier.so: la APK (NativeActivity), con ventana.
 set(GLUE ${ANDROID_NDK}/sources/android/native_app_glue)
 add_library(nier SHARED src/loader/android_main.cpp ${GLUE}/android_native_app_glue.c)
 target_include_directories(nier PRIVATE ${GLUE})
 target_link_libraries(nier PRIVATE loader_core adrenotools android log dl)
 target_link_options(nier PRIVATE -u ANativeActivity_onCreate)
+else()
+# mhrise: Linux, with a window. It exports _dl_find_object (loader/run.cpp) to libgcc.
+add_executable(mhrise src/loader/linux_main.cpp)
+target_link_libraries(mhrise PRIVATE loader_core PkgConfig::SDL3 dl)
+set_target_properties(mhrise PROPERTIES ENABLE_EXPORTS ON)
+set_target_properties(nier_loader PROPERTIES ENABLE_EXPORTS ON)
+endif()

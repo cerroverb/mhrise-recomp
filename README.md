@@ -290,6 +290,21 @@ secrets (alias `recomp`). For development, `tools/apk.sh` builds, installs, star
 adb and prints its log. The Python scripts in `tools/` are analysis helpers that work on your own extracted files in
 `work/` (ignored by git).
 
+### Linux (ARM64)
+
+`runtime` also builds for ARM64 Linux, as the program `mhrise` with `libnnsdk.so` next to it. It needs clang, lld,
+CMake, Python 3, SDL3, FFmpeg and a Vulkan driver.
+
+```bash
+tools/setup.sh
+CC=clang CXX=clang++ cmake -S runtime -B build/linux -DCMAKE_BUILD_TYPE=Release
+cmake --build build/linux -j4
+build/linux/mhrise <data folder>
+```
+
+The data folder holds `exefs/`, `romfs/` and, for DLC, `aoc/<index>/`. A controller is needed. The menus of the Android
+app aren't there: options go in `mhr.ini`, and the hunter's name in `nombre.txt` (one line), both in the data folder.
+
 ## Reporting a graphics bug
 
 No terminal needed. In the game, open the settings menu (the gear) → Debug → Bug report:

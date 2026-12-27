@@ -2,7 +2,11 @@
 // de la ventana del juego (1280x720) son nuestras; al presentar se copian a la imagen del swapchain.
 // Primer paso: se presenta el último ClearColor que el juego hizo sobre la textura.
 
+#ifdef __ANDROID__
 #include <android/native_window.h>
+#else
+#include <SDL3/SDL_vulkan.h>
+#endif
 #include <pthread.h>
 
 #include <algorithm>
@@ -94,15 +98,29 @@ bool init_presenter(nvn::VkContext& c) {
     return false;
 }
 
+#ifndef __ANDROID__
+VkExtent2D window_size() {
+    const uint64_t size = nnsdk::host().window_state->size.load(std::memory_order_acquire);
+    return {static_cast<uint32_t>(size), static_cast<uint32_t>(size >> 32)};
+}
+#endif
+
 bool build_swapchain(nvn::Window& w) {
     nvn::VkContext* c = nvn::vk();
     if (!c || !init_presenter(*c)) return false;
+#ifdef __ANDROID__
     VkAndroidSurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     sci.window = static_cast<ANativeWindow*>(w.native_window);
     if (VkResult r = vkCreateAndroidSurfaceKHR(c->instance, &sci, nullptr, &w.surface); r != VK_SUCCESS) {
         NVN_LOG("vkCreateAndroidSurfaceKHR: %s\n", nvn::vk_result_name(r));
         return false;
     }
+#else
+    if (!SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(w.native_window), c->instance, nullptr, &w.surface)) {
+        NVN_LOG("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
+        return false;
+    }
+#endif
     VkSurfaceCapabilitiesKHR caps;
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(c->gpu, w.surface, &caps) != VK_SUCCESS) return false;
     uint32_t count = 0;
@@ -117,6 +135,9 @@ bool build_swapchain(nvn::Window& w) {
     // da el tamaño ya en horizontal (1920x1080) con una rotación de 90°. Pretransformar obligaría a
     // dibujar girado (el blit no puede), así que se pide sin transformar y la gira el compositor.
     w.extent = caps.currentExtent;
+#ifndef __ANDROID__
+    if (w.extent.width == UINT32_MAX) w.extent = window_size();  // Wayland: the swapchain sets it
+#endif
     VkSurfaceTransformFlagBitsKHR transform = caps.currentTransform;
     if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     NVN_LOG("swapchain %ux%u (transformación actual 0x%x, usada 0x%x)\n", w.extent.width, w.extent.height,
@@ -571,6 +592,9 @@ float game_max_fps(int cap) {
 void follow_native_window(nvn::Window& w) {
     NnsdkWindow* state = nnsdk::host().window_state;
     const uint32_t serial = state ? state->serial.load(std::memory_order_acquire) : 0;
+#ifndef __ANDROID__
+    if (state && serial != state->done.load(std::memory_order_relaxed)) w.rebuild = true;  // it changed size
+#endif
     if (!w.rebuild && (!state || serial == state->done.load(std::memory_order_relaxed))) return;
     void* now = state ? state->window.load(std::memory_order_acquire) : w.native_window;
     nvn::VkContext* c = nvn::vk();
