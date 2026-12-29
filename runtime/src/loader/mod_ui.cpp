@@ -119,7 +119,7 @@ enum Widget {
   SetItemDefaultFocus, ScrollX, ScrollY, SetScrollX, SetScrollY, ScrollMaxX, ScrollMaxY, SetScrollHereX,
   SetScrollHereY, SetScrollFromPosX, SetScrollFromPosY, BeginTable, EndTable, TableNextRow, TableNextColumn,
   TableSetColumnIndex, TableSetupColumn, TableSetupScrollFreeze, TableHeadersRow, TableHeader,
-  TableColumnCount, TableColumnIndex, TableRowIndex, TableColumnName, TableColumnFlags, TableSetBgColor,
+  TableColumnCount, TableColumnIndex, TableRowIndex, TableColumnName, TableColumnFlags, TableSortSpecs, TableSetBgColor,
   SetClipboard, GetClipboard, PushFontSize, PopFontSize
 };
 ImVec2 vec2(lua_State *L, int index) {
@@ -172,6 +172,33 @@ bool key_state(lua_State *L, int which) {
 }
 float ui_scale = 1;
 int more_widgets(lua_State *L, Widget kind);
+int get_specs(lua_State *L) {
+  lua_getfield(L, 1, "specs");
+  return 1;
+}
+// The changed sort order is handed over once, as the script clears specs_dirty after using it
+int push_sort_specs(lua_State *L) {
+  ImGuiTableSortSpecs *sort = ImGui::TableGetSortSpecs();
+  if (!sort)
+    return 0;
+  lua_newtable(L);
+  lua_pushboolean(L, sort->SpecsDirty);
+  lua_setfield(L, -2, "specs_dirty");
+  sort->SpecsDirty = false;
+  lua_createtable(L, sort->SpecsCount, 0);
+  for (int i = 0; i < sort->SpecsCount; ++i) {
+    lua_newtable(L);
+    lua_pushinteger(L, sort->Specs[i].ColumnIndex);
+    lua_setfield(L, -2, "column_index");
+    lua_pushinteger(L, sort->Specs[i].SortDirection);
+    lua_setfield(L, -2, "sort_direction");
+    lua_rawseti(L, -2, i + 1);
+  }
+  lua_setfield(L, -2, "specs");
+  lua_pushcfunction(L, get_specs);
+  lua_setfield(L, -2, "get_specs");
+  return 1;
+}
 int widget(lua_State *L) {
   auto kind = static_cast<Widget>(lua_tointeger(L, lua_upvalueindex(1)));
   if (!drawing && kind != LoadFont && kind != DefaultFontSize)  // (scripts load their fonts as they start)
@@ -729,6 +756,7 @@ int more_widgets(lua_State *L, Widget kind) {
   case TableColumnCount: lua_pushinteger(L, ImGui::TableGetColumnCount()); return 1;
   case TableColumnIndex: lua_pushinteger(L, ImGui::TableGetColumnIndex()); return 1;
   case TableRowIndex: lua_pushinteger(L, ImGui::TableGetRowIndex()); return 1;
+  case TableSortSpecs: return push_sort_specs(L);
   case TableColumnName: lua_pushstring(L, ImGui::TableGetColumnName(luaL_optinteger(L, 1, -1))); return 1;
   case TableColumnFlags: lua_pushinteger(L, ImGui::TableGetColumnFlags(luaL_optinteger(L, 1, -1))); return 1;
   case TableSetBgColor:
@@ -1393,8 +1421,37 @@ void mod_lua::service_ui_frame() {
   publish_frame();
 #endif
 }
+using Constants = std::initializer_list<std::pair<const char *, int>>;
+static void set_constants(lua_State *L, const char *name, Constants values) {
+  lua_newtable(L);
+  for (auto [key, value] : values) {
+    lua_pushinteger(L, value);
+    lua_setfield(L, -2, key);
+  }
+  lua_setfield(L, -2, name);
+}
 void mod_lua::open_imgui(lua_State *L) {
   lua_newtable(L);
+#define TABLE(name) {#name, ImGuiTableFlags_##name}
+  set_constants(L, "TableFlags",
+                {TABLE(None), TABLE(Resizable), TABLE(Reorderable), TABLE(Hideable), TABLE(Sortable),
+                 TABLE(NoSavedSettings), TABLE(ContextMenuInBody), TABLE(RowBg), TABLE(BordersInnerH),
+                 TABLE(BordersOuterH), TABLE(BordersInnerV), TABLE(BordersOuterV), TABLE(BordersH), TABLE(BordersV),
+                 TABLE(BordersInner), TABLE(BordersOuter), TABLE(Borders), TABLE(NoBordersInBody),
+                 TABLE(NoBordersInBodyUntilResize), TABLE(SizingFixedFit), TABLE(SizingFixedSame),
+                 TABLE(SizingStretchProp), TABLE(SizingStretchSame), TABLE(NoHostExtendX), TABLE(NoHostExtendY),
+                 TABLE(NoKeepColumnsVisible), TABLE(PreciseWidths), TABLE(NoClip), TABLE(PadOuterX),
+                 TABLE(NoPadOuterX), TABLE(NoPadInnerX), TABLE(ScrollX), TABLE(ScrollY), TABLE(SortMulti),
+                 TABLE(SortTristate)});
+#undef TABLE
+#define COLUMN(name) {#name, ImGuiTableColumnFlags_##name}
+  set_constants(L, "ColumnFlags",
+                {COLUMN(None), COLUMN(DefaultHide), COLUMN(DefaultSort), COLUMN(WidthStretch), COLUMN(WidthFixed),
+                 COLUMN(NoResize), COLUMN(NoReorder), COLUMN(NoHide), COLUMN(NoClip), COLUMN(NoSort),
+                 COLUMN(NoSortAscending), COLUMN(NoSortDescending), COLUMN(NoHeaderWidth),
+                 COLUMN(PreferSortAscending), COLUMN(PreferSortDescending), COLUMN(IndentEnable),
+                 COLUMN(IndentDisable), COLUMN(IsEnabled), COLUMN(IsVisible), COLUMN(IsSorted), COLUMN(IsHovered)});
+#undef COLUMN
   for (auto [name, kind] : {std::pair{"text", Text},
                             {"text_colored", TextColored},
                             {"same_line", SameLine},
@@ -1468,7 +1525,7 @@ void mod_lua::open_imgui(lua_State *L) {
                             {"table_headers_row", TableHeadersRow}, {"table_header", TableHeader},
                             {"table_get_column_count", TableColumnCount}, {"table_get_column_index", TableColumnIndex},
                             {"table_get_row_index", TableRowIndex}, {"table_get_column_name", TableColumnName},
-                            {"table_get_column_flags", TableColumnFlags}, {"table_set_bg_color", TableSetBgColor},
+                            {"table_get_column_flags", TableColumnFlags}, {"table_get_sort_specs", TableSortSpecs}, {"table_set_bg_color", TableSetBgColor},
                             {"set_clipboard", SetClipboard}, {"get_clipboard", GetClipboard},
                             {"push_font_size", PushFontSize}, {"pop_font_size", PopFontSize}}) {
     lua_pushinteger(L, kind);

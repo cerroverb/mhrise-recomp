@@ -12,6 +12,8 @@
 #include <lua.hpp>
 #include <mutex>
 #include <optional>
+#include <sys/uio.h>
+#include <unistd.h>
 #include <vector>
 
 namespace rise {
@@ -573,6 +575,17 @@ uintptr_t invoke_reference_method(lua_State *L, ReadFrame &f, uint32_t method,
   reinterpret_cast<void (*)(InvokeFrame *, uintptr_t)>(wrapper)(&call, ctx);
   return call.exception;
 }
+// The Switch build has no array bounds checks, so an index that throws on PC returns stray memory here.
+void require_object(uintptr_t address) {
+  for (int hop = 0; hop < 2; ++hop) {
+    uintptr_t next = 0;
+    iovec local{&next, sizeof(next)};
+    iovec remote{reinterpret_cast<void *>(address), sizeof(next)};
+    if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != sizeof(next))
+      throw std::runtime_error("Method returned an invalid object");
+    address = next;
+  }
+}
 int managed_call(lua_State *L, ReadFrame &f, uint32_t method,
                  uintptr_t receiver, int arg, bool keep_box = false) {
   auto &d = f.db;
@@ -671,6 +684,8 @@ int managed_call(lua_State *L, ReadFrame &f, uint32_t method,
   if (!skip && !result && result_kind != ValueKind::Reference &&
       result_kind != ValueKind::String && result_kind != ValueKind::Void)
     throw std::runtime_error("Missing boxed return value");
+  if (!skip && result && result_kind == ValueKind::Reference)
+    require_object(result);
   if (result_kind == ValueKind::Void || skip)
     lua_pushnil(L);
   else if (keep_box)
@@ -1438,6 +1453,18 @@ int managed_pairs(lua_State *L) {
   }
   return lua_error(L);
 }
+int managed_length(lua_State *L) {
+  try {
+    auto &f = frame(L);
+    auto o = object(L, 1);
+    if (!isa(f.db, o.type, f.db.find("System.Array")))
+      throw std::runtime_error("Only managed arrays have a length");
+    return array_access(L, f, o, "get_size", 2);
+  } catch (const std::exception &e) {
+    lua_pushstring(L, e.what());
+  }
+  return lua_error(L);
+}
 void open_live_read(lua_State *L, ReadFrame &f) {
   lua_pushlightuserdata(L, &f);
   lua_rawsetp(L, LUA_REGISTRYINDEX, &frame_key);
@@ -1455,6 +1482,9 @@ void open_live_read(lua_State *L, ReadFrame &f) {
   lua_pushlightuserdata(L,&f);
   lua_pushcclosure(L,managed_pairs,1);
   lua_setfield(L,-2,"__pairs");
+  lua_pushlightuserdata(L, &f);
+  lua_pushcclosure(L, managed_length, 1);
+  lua_setfield(L, -2, "__len");
   lua_pushlightuserdata(L, &f);
   lua_pushcclosure(
       L,

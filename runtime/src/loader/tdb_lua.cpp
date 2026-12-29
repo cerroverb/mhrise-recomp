@@ -517,7 +517,8 @@ bool initialize_resident(const Module &main, const fs::path &directory,
     auto dir = (root / "autorun").string();
     if (!search.empty())
       search += ";";
-    search += dir + "/?.lua;" + dir + "/?/init.lua";
+    // The last one is the PC game's own folder, for require("reframework.autorun.x")
+    search += dir + "/?.lua;" + dir + "/?/init.lua;" + root.parent_path().string() + "/?.lua";
   }
   lua_pushstring(L, search.c_str());
   lua_setfield(L, -2, "path");
