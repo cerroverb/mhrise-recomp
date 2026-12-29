@@ -336,9 +336,13 @@ LsfgPacer g_lsfg_pacer;
 // 7,5 y 60 fps el juego va a su velocidad (no a cámara lenta como NieR), pero forzar el intervalo 1 al presentar no
 // basta para 60: el limitador del juego seguía en 30. Con <datos>/60fps se le pone MaxFps 60 en cada present (el juego lo
 // vuelve a poner en 30 al cambiar de escena) y al quitarlo se le devuelve lo suyo.
-constexpr size_t kAppPointer = 0x12950348;      // via.Application* (dato de main)
-constexpr size_t kLimiterLoad = 0x6b04828;      // ldr s1, [x19, #0x434]: el MaxFps que lee el limitador
 constexpr uint32_t kLimiterLoadCode = 0xBD443661;
+struct ClockAddresses {
+    const char* version;
+    size_t app;      // via.Application* (dato de main)
+    size_t limiter;  // ldr s1, [x19, #0x434]: el MaxFps que lee el limitador
+};
+constexpr ClockAddresses kClocks[] = {{"16.0.1", 0x12950348, 0x6b04828}, {"16.0.2", 0x1295b3f0, 0x6b10758}};
 struct GameClock {  // App+0x41c..0x434
     float dt60, frame_ms, dt, unused[2], base, max_fps;
 };
@@ -346,14 +350,18 @@ static_assert(sizeof(GameClock) == 0x434 + 4 - 0x41c);
 
 GameClock* game_clock() {
     static const uint8_t* base = nnsdk::host().main_base;
-    static const bool known = [] {
-        const bool ok = base && nnsdk::host().main_size > kAppPointer + 8 &&
-                        *reinterpret_cast<const uint32_t*>(base + kLimiterLoad) == kLimiterLoadCode;
-        NVN_LOG("reloj del juego: %s\n", ok ? "MH Rise 16.0.1 (App en main+0x12950348)" : "no es el main conocido: sin tocar MaxFps");
-        return ok;
+    static const ClockAddresses* known = [] () -> const ClockAddresses* {
+        for (const ClockAddresses& a : kClocks)
+            if (base && nnsdk::host().main_size > a.app + 8 &&
+                *reinterpret_cast<const uint32_t*>(base + a.limiter) == kLimiterLoadCode) {
+                NVN_LOG("reloj del juego: MH Rise %s (App en main+%#zx)\n", a.version, a.app);
+                return &a;
+            }
+        NVN_LOG("reloj del juego: no es el main conocido: sin tocar MaxFps\n");
+        return nullptr;
     }();
     if (!known) return nullptr;
-    const uint64_t app = *reinterpret_cast<const volatile uint64_t*>(base + kAppPointer);
+    const uint64_t app = *reinterpret_cast<const volatile uint64_t*>(base + known->app);
     if (!app) return nullptr;  // aún sin via.Application
     auto* c = reinterpret_cast<GameClock*>(app + 0x41c);
     return c->base == 60.0f ? c : nullptr;
@@ -376,11 +384,18 @@ GameClock* game_clock() {
 // profundidad y el resto de la escena ya son de 1280x720, así que el ratio puede subir hasta llenarla. <datos>/resolution_576,
 // resolution_648 o resolution_720: la escena a 1024x576, 1152x648 o 1280x720 (720p de verdad, sin escalar del juego), y
 // la dinámica baja desde ahí con los mismos pasos. Sin ninguno, 960x540 como el juego.
-constexpr size_t kRendererPointer = 0x12950538;  // via.render.Renderer* (dato de main)
 constexpr size_t kRateField = 0x1a78;
-constexpr size_t kRateSetter = 0x78a0ea0;  // set_ImageQualityRate: adrp/ldr del Renderer y str s0, [x8, #0x1a78]
-constexpr uint32_t kRateSetterCode[3] = {0x90058588, 0xF9429D08, 0xBD1A7900};
-constexpr size_t kRateLoad = 0x7936e20;  // ldr s1, [x8, #0x1a78] en la actualización de RenderOutput
+struct RateAddresses {
+    const char* version;
+    size_t renderer;          // via.render.Renderer* (dato de main)
+    size_t setter;            // set_ImageQualityRate: adrp/ldr del Renderer y str s0, [x8, #0x1a78]
+    uint32_t setter_code[3];
+    size_t load;              // ldr s1, [x8, #0x1a78] en la actualización de RenderOutput
+};
+constexpr RateAddresses kRateAddresses[] = {
+    {"16.0.1", 0x12950538, 0x78a0ea0, {0x90058588, 0xF9429D08, 0xBD1A7900}, 0x7936e20},
+    {"16.0.2", 0x1295b5e0, 0x78acec0, {0xF0058568, 0xF942F108, 0xBD1A7900}, 0x7942e90},
+};
 constexpr uint32_t kRateLoadCode = 0xBD5A7901;
 constexpr float kRates[] = {1.0f, 0.93334f, 0.86667f, 0.80001f, 0.73334f};  // un poco por encima: floor no pierde un píxel
 constexpr int kLevels = static_cast<int>(std::size(kRates));
@@ -417,17 +432,19 @@ DynamicResolution g_dynres;
 
 volatile float* game_quality_rate() {
     static const uint8_t* base = nnsdk::host().main_base;
-    static const bool known = [] {
-        const auto* code = reinterpret_cast<const uint32_t*>(base + kRateSetter);
-        const bool ok = base && nnsdk::host().main_size > kRendererPointer + 8 && code[0] == kRateSetterCode[0] &&
-                        code[1] == kRateSetterCode[1] && code[2] == kRateSetterCode[2] &&
-                        *reinterpret_cast<const uint32_t*>(base + kRateLoad) == kRateLoadCode;
-        NVN_LOG("resolución dinámica: %s\n", ok ? "MH Rise 16.0.1 (Renderer en main+0x12950538, ImageQualityRate en +0x1a78)"
-                                                : "no es el main conocido: sin tocar la resolución");
-        return ok;
+    static const RateAddresses* known = [] () -> const RateAddresses* {
+        for (const RateAddresses& a : kRateAddresses)
+            if (base && nnsdk::host().main_size > a.renderer + 8 &&
+                !memcmp(base + a.setter, a.setter_code, sizeof a.setter_code) &&
+                *reinterpret_cast<const uint32_t*>(base + a.load) == kRateLoadCode) {
+                NVN_LOG("resolución dinámica: MH Rise %s (Renderer en main+%#zx, ImageQualityRate en +0x1a78)\n", a.version, a.renderer);
+                return &a;
+            }
+        NVN_LOG("resolución dinámica: no es el main conocido: sin tocar la resolución\n");
+        return nullptr;
     }();
     if (!known) return nullptr;
-    const uint64_t renderer = *reinterpret_cast<const volatile uint64_t*>(base + kRendererPointer);
+    const uint64_t renderer = *reinterpret_cast<const volatile uint64_t*>(base + known->renderer);
     return renderer ? reinterpret_cast<volatile float*>(renderer + kRateField) : nullptr;
 }
 
@@ -558,6 +575,7 @@ void log_pace(const nvn::Window& w) {
 // que bajar el límite ahorra GPU y batería sin cámara lenta; subirlo pide más. En las cargas el juego pide 60 y se le deja
 // (un límite bajo las alargaría).
 int fps_cap() {
+    if (NVN_FLAG("fps_120")) return 120;
     if (NVN_FLAG("60fps")) return 60;
     if (NVN_FLAG("fps_45")) return 45;
     if (NVN_FLAG("fps_40")) return 40;
