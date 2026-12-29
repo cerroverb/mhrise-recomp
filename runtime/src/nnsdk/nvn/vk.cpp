@@ -13,6 +13,7 @@
 
 #include "nnsdk/nvn/driver.h"
 #include "nnsdk/nvn/nvn.h"
+#include "nnsdk/nvn/record_thread.h"
 #include "nnsdk/ini.h"
 
 namespace nvn {
@@ -156,6 +157,7 @@ bool create(VkContext& c, bool system_driver) {
         return false;
     }
     driver::load_instance(c.instance);
+    record_thread::install();
 
     uint32_t count = 0;
     vkEnumeratePhysicalDevices(c.instance, &count, nullptr);
@@ -457,9 +459,10 @@ bool create(VkContext& c, bool system_driver) {
     driver::check();
     c.shader_float16 = float16.shaderFloat16;
     if (draw_indirect_count) {
-        c.draw_indexed_indirect_count = reinterpret_cast<PFN_vkCmdDrawIndexedIndirectCountKHR>(
-            vkGetDeviceProcAddr(c.device, "vkCmdDrawIndexedIndirectCountKHR"));
-        c.draw_indirect_count = reinterpret_cast<PFN_vkCmdDrawIndirectCountKHR>(vkGetDeviceProcAddr(c.device, "vkCmdDrawIndirectCountKHR"));
+        c.draw_indexed_indirect_count = record_thread::draw_indexed_indirect_count(
+            reinterpret_cast<PFN_vkCmdDrawIndexedIndirectCountKHR>(vkGetDeviceProcAddr(c.device, "vkCmdDrawIndexedIndirectCountKHR")));
+        c.draw_indirect_count = record_thread::draw_indirect_count(
+            reinterpret_cast<PFN_vkCmdDrawIndirectCountKHR>(vkGetDeviceProcAddr(c.device, "vkCmdDrawIndirectCountKHR")));
     }
     if (const char* probe = getenv("NIER_SONDA_MEMORIA"); probe && *probe) probe_limits(c);
     return true;

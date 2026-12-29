@@ -51,6 +51,7 @@
 #include "nnsdk/nvn/queue_state.h"
 #include "nnsdk/nvn/count_check.h"
 #include "nnsdk/nvn/hash_ahead.h"
+#include "nnsdk/nvn/record_thread.h"
 #include "nnsdk/watch.h"
 #include "nnsdk/nvn/present_image.h"
 #include "nnsdk/nvn/texture_region.h"
@@ -2789,6 +2790,7 @@ void Executor::begin() {
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkResetCommandBuffer(cmd_, 0);
     vkBeginCommandBuffer(cmd_, &bi);
+    if (!NVN_FLAG("no_record_thread")) record_thread::begin(cmd_);
     recording_ = true;
     // Copias de lectura de lo que escribió el envío anterior, al empezar este (al final de cada command buffer
     // coincidían con pérdidas de la GPU). Se entregan cuando termine este envío.
@@ -2829,6 +2831,7 @@ void Executor::finish(bool wait) {
     end_render_pass();
     flush_clears(nullptr);  // borrados diferidos: presentar (otro command buffer) o la CPU pueden leer la textura
     readback_pending_ = NVN_FLAG("use_return") || any_cpu_reads_;  // las copias de lectura de este envío, al principio del siguiente
+    record_thread::end();
     vkEndCommandBuffer(cmd_);
     InFlight& f = inflight_[cur_];
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
