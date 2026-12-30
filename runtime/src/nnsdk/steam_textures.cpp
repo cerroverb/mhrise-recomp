@@ -46,10 +46,13 @@ void store(uint8_t* p, T v) {
     memcpy(p, &v, sizeof v);
 }
 
+std::atomic<bool> g_read_error{false};  // the disk, not the content of a file: the next start may do better
+
 bool read_at(int fd, int64_t offset, void* out, size_t size) {
     for (size_t done = 0; done < size;) {
         const ssize_t n = pread(fd, static_cast<char*>(out) + done, size - done, offset + done);
         if (n < 0 && errno == EINTR) continue;
+        if (n < 0) g_read_error = true;
         if (n <= 0) return false;
         done += n;
     }
@@ -154,25 +157,23 @@ std::vector<std::string> paks_in(const std::string& folder) {
     return found;
 }
 
-enum class PakRead { Done, Unsupported, Failed };
-
-PakRead read_table(int fd, Table& into) {
+bool read_table(int fd, Table& into) {
     uint8_t header[kPakHeader];
-    if (!read_at(fd, 0, header, sizeof header)) return PakRead::Failed;
+    if (!read_at(fd, 0, header, sizeof header)) return false;
     const uint16_t features = load<uint16_t>(header + 6);
-    if (load<uint32_t>(header) != kPakMagic || header[4] != 4 || features & ~8) return PakRead::Unsupported;
+    if (load<uint32_t>(header) != kPakMagic || header[4] != 4 || features & ~8) return false;
     Bytes table(size_t{load<uint32_t>(header + 8)} * kPakRow);
-    if (!read_at(fd, sizeof header, table.data(), table.size())) return PakRead::Failed;
+    if (!read_at(fd, sizeof header, table.data(), table.size())) return false;
     if (features & 8) {
         uint8_t block[sizeof kModulus];
-        if (!read_at(fd, sizeof header + table.size(), block, sizeof block)) return PakRead::Failed;
+        if (!read_at(fd, sizeof header + table.size(), block, sizeof block)) return false;
         decrypt(table, block);
     }
     for (size_t at = 0; at < table.size(); at += kPakRow) {
         const uint8_t* row = table.data() + at;
         into[load<uint64_t>(row)] = {fd, load<int64_t>(row + 8), load<int64_t>(row + 16), load<int64_t>(row + 24), load<uint64_t>(row + 32)};
     }
-    return PakRead::Done;
+    return true;
 }
 
 // Gives the packed file to unpack() piece by piece until it says that it has enough (false: broken)
@@ -354,24 +355,19 @@ struct Source {
     int64_t end = 0;
 };
 
-// complete: false when a pak could not be read this time, so the list is not to be kept
-std::vector<Texture> find_textures(const Source& steam, const std::string& romfs, const std::vector<std::string>& mod_roots, bool& complete) {
+std::vector<Texture> find_textures(const Source& steam, const std::string& romfs, const std::vector<std::string>& mod_roots) {
     std::vector<int> opened;
-    auto add_pak = [&](int fd, const std::string& pak, Table& into) {
-        const PakRead read = read_table(fd, into);
-        if (read != PakRead::Done) printf("[pc textures] cannot read %s\n", pak.c_str());
-        if (read == PakRead::Failed) complete = false;
-    };
     auto add = [&](const std::string& folder, Table& into) {
         for (const std::string& pak : paks_in(folder)) {
             opened.push_back(open(pak.c_str(), O_RDONLY | O_CLOEXEC));
-            add_pak(opened.back(), pak, into);
+            if (!read_table(opened.back(), into)) printf("[pc textures] cannot read %s\n", pak.c_str());
         }
     };
     Table game, mods, pc;
     add(romfs, game);
     for (const std::string& root : mod_roots) add(root, mods);
-    for (size_t i = 0; i < steam.fds.size(); i++) add_pak(steam.fds[i], steam.paks[i], pc);
+    for (size_t i = 0; i < steam.fds.size(); i++)
+        if (!read_table(steam.fds[i], pc)) printf("[pc textures] cannot read %s\n", steam.paks[i].c_str());
 
     std::vector<Entry> entries;
     for (const auto& [hash, entry] : game)
@@ -476,9 +472,8 @@ Source open_source(const std::string& romfs, const std::vector<std::string>& mod
     const std::string stamp = fingerprint(folders), list = ini::data_dir() + "/pc_textures.bin";
     const auto start = std::chrono::steady_clock::now();
     if (!load_list(list, stamp, s.textures)) {
-        bool complete = true;
-        s.textures = find_textures(s, romfs, mod_roots, complete);
-        if (complete) save_list(list, stamp, s.textures);
+        s.textures = find_textures(s, romfs, mod_roots);
+        if (!g_read_error) save_list(list, stamp, s.textures);
     }
     if (s.textures.empty()) return s;
     s.end = s.textures.back().at + s.textures.back().size;
