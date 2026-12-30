@@ -78,6 +78,10 @@ const std::vector<Section> &sections() {
              {"Low", "model_detail_low"}, {"High", "model_detail_high"}}},
            {"Texture streaming", "How many of the largest texture sizes are skipped. Applies as textures load.",
             {{"Game's", nullptr}, {"One size smaller", "texture_bias_1"}, {"Two sizes smaller", "texture_bias_2"}}},
+#ifndef __ANDROID__
+           on_off("PC textures (next start)", "The larger textures of your Steam copy of the game, read from its folder. The "
+                  "first start with it takes about 20 seconds longer.", "pc_textures"),
+#endif
            on_unless("Anisotropic filtering", "Sharper floors and walls at an angle.", "no_af"),
            on_unless("Foliage sway", "Grass and leaves moving in the wind.", "no_foliage_sway"),
            {"Effects resolution (experimental)", "The size of the buffer for particles and smoke.",
