@@ -69,6 +69,10 @@ struct SetRenderTargets {
     ResourceRef<Texture> depth;
     TextureViewDesc depth_view;
 };
+// In the command the two largest ones go by pointer, to a copy in the list's own memory: Command is a third the size
+struct RenderTargetsRef {
+    const SetRenderTargets* targets;
+};
 struct ClearColor {
     int index;
     float color[4];
@@ -182,6 +186,9 @@ struct CopyTexture {
     TextureViewDesc dst_view;
     CopyRegion dst_region;
 };
+struct CopyTextureRef {
+    const CopyTexture* copy;
+};
 struct CopyBufferToTexture {
     uint64_t src;
     ResourceRef<Texture> dst;
@@ -225,23 +232,19 @@ struct PatchSize {
 
 }  // namespace cmd
 
-using Command = std::variant<cmd::SetRenderTargets, cmd::ClearColor, cmd::ClearDepthStencil, cmd::Viewport,
+using Command = std::variant<cmd::RenderTargetsRef, cmd::ClearColor, cmd::ClearDepthStencil, cmd::Viewport,
                              cmd::Scissor, cmd::DepthRange, cmd::BindProgram, cmd::BindVertexBuffers,
                              cmd::BindUniformBuffers, cmd::BindStorageBuffer, cmd::BindTexture, cmd::BindSampler,
                              BlendState, ColorState, ChannelMaskState, DepthStencilState, PolygonState,
                              MultisampleState, cmd::BindVertexAttribs, cmd::BindVertexStreams, cmd::SetPools,
-                             cmd::Stencil, cmd::Draw, cmd::Dispatch, cmd::CopyBuffer, cmd::CopyTexture,
+                             cmd::Stencil, cmd::Draw, cmd::Dispatch, cmd::CopyBuffer, cmd::CopyTextureRef,
                              cmd::CopyBufferToTexture, cmd::Barrier, cmd::ReportCounter, cmd::BlendColor,
                              cmd::RenderEnable, cmd::ReportValue, cmd::ClearBuffer, cmd::BindImage, cmd::ClearTexture,
                              cmd::UpdateBuffer, cmd::PrimitiveRestart, cmd::FenceSync, cmd::PolygonOffset, cmd::PatchSize>;
 
 // Las listas se reciclan (cmdbuf.cpp) y vaciarlas no recorre sus ~35k comandos: que siga siendo así.
 static_assert(std::is_trivially_destructible_v<Command> && std::is_trivially_copyable_v<Command>);
-// Las listas cortas no hacen crecer Command (lo fija SetRenderTargets).
-static_assert(sizeof(cmd::BindVertexBuffers) <= sizeof(cmd::SetRenderTargets) &&
-              sizeof(cmd::BindUniformBuffers) <= sizeof(cmd::SetRenderTargets) &&
-              sizeof(cmd::BindVertexAttribs) <= sizeof(cmd::SetRenderTargets) &&
-              sizeof(cmd::BindVertexStreams) <= sizeof(cmd::SetRenderTargets));
+static_assert(sizeof(Command) <= 120);
 
 struct CommandList {
     std::vector<Command> commands;

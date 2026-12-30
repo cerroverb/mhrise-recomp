@@ -183,7 +183,7 @@ struct VariantIndex<T, std::variant<Ts...>> {
 };
 template <typename T>
 constexpr size_t kCommandIndex = VariantIndex<T, Command>::value;
-static_assert(kCommandIndex<cmd::SetRenderTargets> == 0 && kCommandIndex<cmd::PatchSize> == std::variant_size_v<Command> - 1);
+static_assert(kCommandIndex<cmd::RenderTargetsRef> == 0 && kCommandIndex<cmd::PatchSize> == std::variant_size_v<Command> - 1);
 
 // Mismos targets con las mismas vistas (lo que hay más allá de count no cuenta).
 bool same_targets(const cmd::SetRenderTargets& a, const cmd::SetRenderTargets& b) {
@@ -3758,20 +3758,21 @@ void Executor::apply(const Command& c) {
     std::visit(
         [&](const auto& v) {
             using T = std::decay_t<decltype(v)>;
-            if constexpr (std::is_same_v<T, cmd::SetRenderTargets>) {
+            if constexpr (std::is_same_v<T, cmd::RenderTargetsRef>) {
+                const cmd::SetRenderTargets& rt = *v.targets;
                 // Los mismos targets con las mismas vistas: el pase abierto sigue (NieR vuelve a enlazar los suyos).
-                const bool same = opt_.rt_igual && same_targets(v, st_.rt);
+                const bool same = opt_.rt_igual && same_targets(rt, st_.rt);
                 if (same && in_render_pass_ && !targets_changed_) prof_rt_kept_++;
                 // merged_passes: otros targets cuyos adjuntos están todos en el pase abierto: sigue, con las máscaras de los
                 // que no son suyos a cero.
-                bool within = !same && merge_passes_ && in_render_pass_ && !targets_changed_ && targets_within(v, cur_pass_rt_);
+                bool within = !same && merge_passes_ && in_render_pass_ && !targets_changed_ && targets_within(rt, cur_pass_rt_);
                 if (within) {
-                    const auto extent = target_extent(v);
+                    const auto extent = target_extent(rt);
                     within = extent.width == rp_extent_.width && extent.height == rp_extent_.height;
                 }
-                st_.rt = v;
+                st_.rt = rt;
                 if (within) {
-                    rp_keep_masks_ = keep_masks_for(v);
+                    rp_keep_masks_ = keep_masks_for(rt);
                     prof_rt_merged_++;
                 } else if (!same) {
                     targets_changed_ = true;
@@ -3994,8 +3995,8 @@ void Executor::apply(const Command& c) {
                     }
                 }
                 copied_.clear();
-            } else if constexpr (std::is_same_v<T, cmd::CopyTexture>) {
-                copy_texture(v);
+            } else if constexpr (std::is_same_v<T, cmd::CopyTextureRef>) {
+                copy_texture(*v.copy);
             } else if constexpr (std::is_same_v<T, cmd::CopyBufferToTexture>) {
                 // En la Switch la GPU copia el buffer (lineal) a la memoria de la textura. Aquí, la CPU, al ejecutar:
                 // así la memoria de la textura queda como en la consola y la caja se sube al usarla. MH Rise carga así
@@ -5292,8 +5293,8 @@ const Executor::PassScan& Executor::scan_pass(const cmd::SetRenderTargets& pass)
         const Command& c = cmds[k];
         bool stop = false;
         switch (c.index()) {
-            case kCommandIndex<cmd::SetRenderTargets>: {
-                const cmd::SetRenderTargets& v = *std::get_if<cmd::SetRenderTargets>(&c);
+            case kCommandIndex<cmd::RenderTargetsRef>: {
+                const cmd::SetRenderTargets& v = *std::get_if<cmd::RenderTargetsRef>(&c)->targets;
                 if (same_targets(v, cur)) break;
                 if (merge_passes_ && targets_within(v, s.pass)) {  // sigue en el mismo pase (ver apply)
                     cur = v;
@@ -5430,9 +5431,9 @@ bool Executor::merge_targets(cmd::SetRenderTargets* u) {
         const Command& c = cmds[k++];
         n++;
         const size_t i = c.index();
-        if (i == kCommandIndex<cmd::Dispatch> || i == kCommandIndex<cmd::CopyTexture> || i == kCommandIndex<cmd::ClearTexture>) break;
-        if (i != kCommandIndex<cmd::SetRenderTargets>) continue;
-        const cmd::SetRenderTargets& v = *std::get_if<cmd::SetRenderTargets>(&c);
+        if (i == kCommandIndex<cmd::Dispatch> || i == kCommandIndex<cmd::CopyTextureRef> || i == kCommandIndex<cmd::ClearTexture>) break;
+        if (i != kCommandIndex<cmd::RenderTargetsRef>) continue;
+        const cmd::SetRenderTargets& v = *std::get_if<cmd::RenderTargetsRef>(&c)->targets;
         if (same_targets(v, cur)) continue;
         if (!targets_fit(v, *u)) break;
         bool ok = true, adds = false;
