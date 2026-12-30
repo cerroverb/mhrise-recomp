@@ -16,6 +16,8 @@
 #include <condition_variable>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -527,6 +529,24 @@ void dynamic_resolution(int64_t period_ns) {
 // hilo de segundo plano (y los draws que no se dibujaron esperándolas) y las traducciones en NvnSubmit y en la precarga.
 // También si va por debajo del 75 % de los fps que se piden (30 fps seguidos con fps_120). Sin nada de eso, una cada 60 s.
 // Con fflush: si el juego se cierra, no se pierde lo último (va por la tubería, no a la SD desde aquí).
+// GPU and CPU clocks with the limit in force at the moment, for a drop caused by heat or the power profile
+std::string clocks() {
+    auto mhz = [](const std::filesystem::path& file, double per_mhz) {
+        double value = 0;
+        std::ifstream(file) >> value;
+        return std::to_string(static_cast<int>(value / per_mhz));
+    };
+    std::string text;
+    std::error_code error;
+    for (const auto& gpu : std::filesystem::directory_iterator("/sys/class/devfreq", error))
+        if (gpu.path().extension() == ".gpu")
+            text += " GPU " + mhz(gpu.path() / "cur_freq", 1e6) + "/" + mhz(gpu.path() / "max_freq", 1e6);
+    for (const auto& cpu : std::filesystem::directory_iterator("/sys/devices/system/cpu/cpufreq", error))
+        text += " " + cpu.path().filename().string() + " " + mhz(cpu.path() / "scaling_cur_freq", 1e3) + "/" +
+                mhz(cpu.path() / "scaling_max_freq", 1e3);
+    return text;
+}
+
 void log_pace(const nvn::Window& w) {
     using clock = std::chrono::steady_clock;
     static clock::time_point window_start = clock::now(), last_present = window_start, last_line = window_start;
@@ -572,6 +592,7 @@ void log_pace(const nvn::Window& w) {
                 static_cast<unsigned long long>(async), pipeline_wait / 1e6, static_cast<unsigned long long>(skipped),
                 static_cast<unsigned long long>(known), known_ns / 1e6, static_cast<unsigned long long>(translated), translated_ns / 1e6, static_cast<unsigned long long>(prefetched),
                 prefetch_ns / 1e6);
+        if (behind) NVN_LOG("clocks in MHz:%s\n", clocks().c_str());
         if (slowest_ns) NVN_LOG("ritmo: el envío más lento, %.0f ms: %s\n", slowest_ns / 1e6, slowest.c_str());
         fflush(stdout);
     }
