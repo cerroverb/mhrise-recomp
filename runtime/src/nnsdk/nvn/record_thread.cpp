@@ -53,14 +53,21 @@ void* reserve(void (*run)(void*), uint64_t payload) {
 
 void publish() { g_written.store(g_reserved, std::memory_order_release); }
 
+// The core sleeps (WFE) until g_written is no longer `seen`, or up to about 0.1 ms (the kernel's event stream)
+void sleep_until_written(uint64_t seen) {
+    uint64_t now;
+    __asm__ volatile("ldaxr %0, [%1]" : "=&r"(now) : "r"(&g_written) : "memory");
+    if (now == seen) __asm__ volatile("wfe" ::: "memory");
+}
+
 void consume() {
     pthread_setname_np(pthread_self(), "VkRecord");
     uint64_t read = 0;
     for (;;) {
         const uint64_t written = g_written.load(std::memory_order_acquire);
         if (read == written) {
-            // No sleep inside a command buffer: waking this thread for each call cost NvnSubmit what the driver had
-            if (g_active.load(std::memory_order_acquire)) __asm__ volatile("yield");
+            // No futex inside a command buffer: waking this thread for each call cost NvnSubmit what the driver had
+            if (g_active.load(std::memory_order_acquire)) sleep_until_written(written);
             else g_active.wait(VK_NULL_HANDLE);
             continue;
         }
