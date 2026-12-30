@@ -2147,6 +2147,10 @@ private:
         if (t.storage && !mirrors_.empty())
             note_gpu_write_vs_mirrors(reinterpret_cast<uintptr_t>(t.storage), t.layout.total_size(), what);
         t.gpu_write_frame = frame_;
+        if (is_occlusion_target(t)) {
+            std::erase(occlusion_targets_, &t);
+            occlusion_targets_.push_back(&t);
+        }
         if (!dirty && t.layout.linear && t.storage && t.returned < kReturnLinearMax &&
             std::find(linear_written_.begin(), linear_written_.end(), &t) == linear_written_.end()) {
             linear_written_.push_back(&t);
@@ -2163,6 +2167,13 @@ private:
     std::vector<Texture*> linear_written_;
     static constexpr uint32_t kReturnLinearMax = 600;
     void return_linear_textures();
+    // When its scene changes size the game draws one frame without ambient occlusion and blends the next ones with an empty
+    // history, so the shadows go black. Its new R16F targets start with the picture of the old ones (last written at the end).
+    std::vector<Texture*> occlusion_targets_;
+    static bool is_occlusion_target(const Texture& t) {
+        return t.vk_format == VK_FORMAT_R16_SFLOAT && t.desc.target == kTarget2D && t.desc.levels <= 1 && t.desc.samples <= 1;
+    }
+    void seed_occlusion_target(Texture& t);
     uint64_t mirror_bytes_ = 0, prof_mirror_bytes_ = 0, prof_mirrors_direct_ = 0, prof_direct_bytes_ = 0;
     // may_upload = false (con el render pass ya empezado): solo uno revisado en este envío.
     const Mirror* mirror(uint64_t address, uint64_t size, VkDeviceSize* offset, bool may_upload = true);
@@ -3319,6 +3330,7 @@ void Executor::retire_texture(Texture& t) {
     std::erase(frame_targets_, &t);
     std::erase(frame_uploads_, &t);
     std::erase(linear_written_, &t);
+    std::erase(occlusion_targets_, &t);
     std::erase_if(tex_dumps_, [&](const auto& item) { return item.first == &t; });
     std::erase_if(loading_matches_, [&](const auto& b) { return b.texture == &t; });
     // Fuera de run() no queda ninguno (finish los hace); por si acaso, ninguno con una imagen que ya no está.
@@ -6505,8 +6517,19 @@ bool Executor::prepare_contents(Texture& t, PriorContents prior, bool inspect_gu
     return true;
 }
 
+void Executor::seed_occlusion_target(Texture& t) {
+    auto close = [](int a, int b) { return a * 10 > b * 7 && b * 10 > a * 7; };
+    const auto old = std::find_if(occlusion_targets_.rbegin(), occlusion_targets_.rend(), [&](const Texture* o) {
+        return close(o->desc.width, t.desc.width) && close(o->desc.height, t.desc.height);
+    });
+    if (old == occlusion_targets_.rend()) return;
+    auto whole = [](const Texture& x) { return CopyRegion{0, 0, 0, x.desc.width, x.desc.height, 1}; };
+    copy_texture({(*old)->ref, {}, whole(**old), t.ref, {}, whole(t)});
+}
+
 bool Executor::prepare_shader_view(Texture& t, const TextureViewDesc& v, ViewUse use) {
     if (!ensure_image(t, cmd_)) return true; // the descriptor uses its typed default
+    if (use == ViewUse::Sampled && !t.gpu_levels && is_occlusion_target(t)) seed_occlusion_target(t);
     if (!pending_clears_.empty()) {
         const auto range = view_range(t, v, use);
         flush_clears(&t, &range);

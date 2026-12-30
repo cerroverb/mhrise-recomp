@@ -57,7 +57,10 @@ constexpr size_t kMB = 1024 * 1024;
 constexpr size_t kHeapUnit = 2 * kMB;  // MemoryHeapUnitSize: el heap y su base van de 2 MB en 2 MB
 constexpr size_t kPage = 4096;
 // La memoria de una aplicación de Switch (el pool de aplicación de una consola de 4 GB, 3285 MB).
-constexpr size_t kTotalMemory = 0xCD500000;
+constexpr size_t kConsoleMemory = 0xCD500000;
+// With 12 GB of RAM or more the game gets 6 GB: at 3285 MB it runs out of texture memory above 2560x1440 (render_150)
+const size_t kDeviceMemory = static_cast<size_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<size_t>(sysconf(_SC_PAGESIZE));
+const size_t kTotalMemory = kDeviceMemory >= 11000 * kMB ? 6144 * kMB : kConsoleMemory;
 // Lo que Horizon cuenta como usado antes del heap: las imágenes de main (125 MB de código, 72 MB de rodata, 98 MB de
 // data y 4 MB de bss), sdk y subsdk0.
 constexpr size_t kProgramSize = 320 * kMB;

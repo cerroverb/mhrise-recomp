@@ -517,8 +517,8 @@ void dynamic_resolution(int64_t period_ns) {
 // con el intervalo 2 del juego), una línea con por qué pudo ser: la GPU del frame del juego (media y peor), el ejecutor
 // por frame (y lo que esperó a la GPU), las pipelines que se crearon en NvnSubmit con el frame parado, las que fueron al
 // hilo de segundo plano (y los draws que no se dibujaron esperándolas) y las traducciones en NvnSubmit y en la precarga.
-// Sin frames lentos, una cada 60 s. Con fflush: si el juego se cierra, no se pierde lo último (va por la tubería, no a la
-// SD desde aquí).
+// También si va por debajo del 75 % de los fps que se piden (30 fps seguidos con fps_120). Sin nada de eso, una cada 60 s.
+// Con fflush: si el juego se cierra, no se pierde lo último (va por la tubería, no a la SD desde aquí).
 void log_pace(const nvn::Window& w) {
     using clock = std::chrono::steady_clock;
     static clock::time_point window_start = clock::now(), last_present = window_start, last_line = window_start;
@@ -549,7 +549,8 @@ void log_pace(const nvn::Window& w) {
         slowest = std::move(d.slow_summary);
         d.slow_summary.clear();
     }
-    if (slow || now - last_line >= std::chrono::seconds(60)) {
+    const bool behind = frames / secs < 0.75 * 1e9 / nvn::frame_period_ns();
+    if (slow || behind || now - last_line >= std::chrono::seconds(60)) {
         last_line = now;
         NVN_LOG("ritmo: %.1f fps, %llu frames de más de 40 ms (el peor %.0f ms), intervalo %d, resolución x%.3f (%llu cambios); "
                 "GPU del juego %.1f ms (peor "

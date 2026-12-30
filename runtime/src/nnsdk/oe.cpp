@@ -159,8 +159,9 @@ void set_view_size(bool docked) {
     if (nnsdk::ini::on("view_16_10")) height = width * 10 / 16;
     else if (nnsdk::ini::on("view_4_3")) height = width * 3 / 4;
     else if (nnsdk::ini::on("view_21_9")) width = height * 21 / 9;
-    // Docked 16:9 only: more pixels than 2560x1440 and the game runs out of texture memory when it loads an area
+    // Docked 16:9 only. render_150 needs the larger memory of os_memory.cpp when the game loads an area
     else if (docked && nnsdk::ini::on("render_133")) width = 2560, height = 1440;
+    else if (docked && nnsdk::ini::on("render_150")) width = 2880, height = 1620;
     if (width == own_width && height == own_height) return;
     const bool known = nnsdk::host().main_size > 0x771d1cc &&
         (docked ? sites_hold(kDockedSites, own_width, own_height) : sites_hold(kHandheldSites, own_width, own_height));
