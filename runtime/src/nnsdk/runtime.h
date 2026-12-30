@@ -14,4 +14,7 @@ void on_thread_start();
 // controller instead of the handheld): its own docked resolution, about twice the pixels.
 bool docked();
 
+// Replaces one instruction of main's code (cheats.cpp)
+bool write_main_code(size_t offset, uint32_t instruction);
+
 }  // namespace nnsdk

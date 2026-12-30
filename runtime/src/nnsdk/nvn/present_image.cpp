@@ -8,9 +8,9 @@
 namespace nvn {
 VkRect2D picture_rect(VkExtent2D screen) {
     float aspect = 16.0f / 9.0f;
-    if (NVN_FLAG("aspect_4_3")) aspect = 4.0f / 3.0f;
-    else if (NVN_FLAG("aspect_16_10")) aspect = 16.0f / 10.0f;
-    else if (NVN_FLAG("aspect_21_9")) aspect = 21.0f / 9.0f;
+    if ((NVN_FLAG("aspect_4_3") || NVN_FLAG("view_4_3"))) aspect = 4.0f / 3.0f;
+    else if ((NVN_FLAG("aspect_16_10") || NVN_FLAG("view_16_10"))) aspect = 16.0f / 10.0f;
+    else if ((NVN_FLAG("aspect_21_9") || NVN_FLAG("view_21_9"))) aspect = 21.0f / 9.0f;
     else if (NVN_FLAG("aspect_stretch")) aspect = 0.0f;
     VkRect2D rect{{0, 0}, screen};
     if (aspect <= 0.0f || !screen.width || !screen.height) return rect;
