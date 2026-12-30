@@ -35,6 +35,7 @@ struct NnsdkWindow {
     // Its size in pixels, x low and y high: Linux only, where the same window can
     // change size (a new serial too) and a Wayland surface doesn't say it.
     std::atomic<uint64_t> size{0};
+    std::atomic<float> refresh_hz{0};  // its display's, Linux only (0: not known)
 };
 
 // El teclado de la consola (nn::swkbd): nnsdk rellena la petición, le da un serial nuevo y llama a ask_text; la app lo

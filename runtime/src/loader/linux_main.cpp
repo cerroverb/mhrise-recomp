@@ -88,6 +88,8 @@ void store_window_size() {
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(g_cfg.native_window), &w, &h);
     g_window_state.size = static_cast<uint64_t>(h) << 32 | static_cast<uint32_t>(w);
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(static_cast<SDL_Window*>(g_cfg.native_window)));
+    g_window_state.refresh_hz = mode ? mode->refresh_rate : 0;
 #ifdef MHRISE_LUA_DEBUG
     mod_lua::resize_ui(static_cast<float>(w), static_cast<float>(h));
 #endif

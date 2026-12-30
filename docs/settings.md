@@ -8,6 +8,9 @@ folder, which the game checks once a second; the ones only read at start-up say 
 too, and Display → Restore default settings puts everything back (touch layout, combos and button mapping stay). An empty file with the switch's name in the data folder still works for switches the ini doesn't mention (handy
 with adb); changing that setting in the menu moves it into the ini.
 
+On Linux the menu is the Settings section of the MOD UI (L3 + R3, builds with Lua): Display, FPS counter, Graphics, Frame
+generation and Performance. Frame generation there needs `lsfg` on when the game starts.
+
 | Name | Effect |
 |---|---|
 | `lsfg/` | Frame generation (Lossless Scaling's LSFG) to show ~60 fps. Needs **your own** `Lossless.dll` from the Windows app *Lossless Scaling* (sold on Steam): import it in Settings → Frame generation or on the start screen's GPU driver page (it's copied into the app), or copy it into that `lsfg` folder or to `Download/Lossless.dll`. Not included here. Read at start-up. Its flow scale (how finely it follows motion) is 25 % by default; `lsfg_flow_50` / `lsfg_flow_100` (Settings → Frame generation → Quality Preset) are sharper and heavier. |

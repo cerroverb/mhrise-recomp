@@ -220,7 +220,7 @@ struct Sampler {
     // 4x forzado (<datos>/af_compare). En los demás: sin ese mínimo, el que pide el juego (<datos>/game_af).
     // Se retira con vk.
     VkSampler vk_af = VK_NULL_HANDLE;
-    // Con las sombras apagadas (<datos>/no_shadows, en vivo; Executor::sampler): el de comparación que siempre pasa. Se
+    // Con las sombras apagadas (<datos>/no_shadows, en vivo; Executor::sampler): el de comparación que nunca pasa. Se
     // retira con vk.
     VkSampler vk_lit = VK_NULL_HANDLE;
 };

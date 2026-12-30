@@ -11,6 +11,7 @@
 #include <backends/imgui_impl_opengl3.h>
 #include <jni.h>
 #else
+#include "loader/settings_ui.h"
 #include "nnsdk/host.h"
 #include <backends/imgui_impl_vulkan.h>
 #include <SDL3/SDL_vulkan.h>
@@ -1403,6 +1404,9 @@ void mod_lua::service_ui_frame() {
     ImGui::PopStyleColor();
     sections_drawn = 0;
     if (shown) {
+#ifndef __ANDROID__
+      draw_settings();
+#endif
       draw_errors();
       draw_ui();
       content_height = ImGui::GetCursorPosY() - ImGui::GetStyle().ItemSpacing.y + ImGui::GetStyle().WindowPadding.y;
@@ -1769,7 +1773,13 @@ void mod_lua::ui_key(int key, bool down) {
   std::lock_guard lock(lua_mutex());
   if (ui) ImGui::GetIO().AddKeyEvent(static_cast<ImGuiKey>(key), down);
 }
-bool mod_lua::overlay_pending() { return frame_drawn; }
+bool mod_lua::overlay_pending() {
+  if (visible) {
+    std::lock_guard lock(lua_mutex());
+    if (!app_entries_installed()) service_ui_frame();  // (before the first village or quest, BeginRendering isn't ours)
+  }
+  return frame_drawn;
+}
 void mod_lua::draw_overlay(const NnsdkOverlayFrame &target) {
   std::lock_guard lock(frame_mutex);
   auto &io = ImGui::GetIO();

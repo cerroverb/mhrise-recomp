@@ -46,6 +46,7 @@
 #include "nnsdk/nvn/objects.h"
 #ifndef __ANDROID__
 #include "linux/overlay.h"
+#include "nnsdk/runtime.h"
 #endif
 
 namespace nvn::lsfg {
@@ -176,6 +177,9 @@ FrameGen g_framegen;
 
 uint32_t FrameGen::swapchain_images(const VkSurfaceCapabilitiesKHR& caps) {
     uint32_t n = 3;
+#ifndef __ANDROID__
+    if (!NVN_FLAG("lsfg")) return caps.maxImageCount ? std::min(n, caps.maxImageCount) : n;  // (more images: more input lag)
+#endif
     const std::string dll = find_dll();
     if (!dll.empty()) {
         n = 4 + kMaxExtra;
@@ -802,6 +806,9 @@ int64_t FrameGen::refresh_ns(const Window& w) {
         if (get && get(c->device, w.swapchain, &d) == VK_SUCCESS && d.refreshDuration >= 4000000 &&
             d.refreshDuration <= 50000000)
             refresh_ns_ = static_cast<int64_t>(d.refreshDuration);
+#ifndef __ANDROID__
+        if (const float hz = nnsdk::host().window_state->refresh_hz; hz >= 20) refresh_ns_ = std::llround(1e9 / hz);
+#endif
         NVN_LOG("lsfg: la pantalla refresca cada %.2f ms (%.0f Hz)\n", refresh_ns_ / 1e6, 1e9 / refresh_ns_);
     }
     return refresh_ns_;

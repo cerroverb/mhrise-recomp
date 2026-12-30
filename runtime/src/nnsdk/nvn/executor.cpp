@@ -5116,7 +5116,8 @@ VkSampler Executor::sampler(Sampler* s) {
     // otro VkSampler (vk_af, que en los que no son de comparación no se usaba). Cuesta GPU en los pases con muchas texturas
     // (el de la escena a 960x540); la nitidez del suelo en ángulo baja a la de la consola.
     const bool game_af = d.compare_mode == 0 && sampler_game_af_;
-    // Sombras apagadas (<datos>/no_shadows, en vivo; el menú de opciones): la comparación siempre pasa, así que toda
+    // Sombras apagadas (<datos>/no_shadows, en vivo; el menú de opciones): la comparación nunca pasa (el juego compara con
+    // LESS y suma lo que pasa como sombra: con ALWAYS el pueblo se quedaba sin sol), así que toda
     // lectura de un mapa de sombras da "iluminado" se haya dibujado o no (los draws de las cascadas se saltan en draw()).
     // En su propio VkSampler, para poder volver al momento.
     const bool lit = d.compare_mode != 0 && sampler_no_shadows_;
@@ -5151,7 +5152,7 @@ VkSampler Executor::sampler(Sampler* s) {
         si.maxAnisotropy = si.anisotropyEnable ? af : 1.0f;
     }
     si.compareEnable = d.compare_mode != 0;
-    si.compareOp = lit ? VK_COMPARE_OP_ALWAYS : vk_compare_op(d.compare_func);
+    si.compareOp = lit ? VK_COMPARE_OP_NEVER : vk_compare_op(d.compare_func);
     si.minLod = d.min_filter >= 2 ? std::max(d.lod_min, 0.0f) : 0.0f;
     si.maxLod = d.min_filter >= 2 ? std::min(d.lod_max, 16.0f) : 0.25f;
     si.borderColor = d.border[3] > 0.5f ? (d.border[0] > 0.5f ? VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE

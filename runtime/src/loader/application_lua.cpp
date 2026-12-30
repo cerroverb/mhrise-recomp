@@ -237,6 +237,7 @@ void draw_ui() {
   fire(active.load(), Phase::Ui, -1);
 }
 void draw_frame() { fire(active.load(), Phase::Frame, -1); }
+bool app_entries_installed() { return attached; }
 void install_app_entries(const Module &m, rise::Tdb &db) {
   std::lock_guard lock(mutex);
   if (attached)
