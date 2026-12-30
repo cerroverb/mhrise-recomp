@@ -300,7 +300,7 @@ adb and prints its log. The Python scripts in `tools/` are analysis helpers that
 ### Linux (ARM64)
 
 `runtime` also builds for ARM64 Linux, as the program `mhrise` with `libnnsdk.so` next to it. It needs clang, lld,
-CMake, Python 3, SDL3, FFmpeg and a Vulkan driver.
+CMake, Python 3, pkg-config, SDL3, FFmpeg, zlib, the Vulkan headers and a Vulkan driver.
 
 ```bash
 tools/setup.sh

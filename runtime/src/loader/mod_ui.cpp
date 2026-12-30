@@ -1801,7 +1801,8 @@ void mod_lua::ui_key(int key, bool down) {
   if (ui) ImGui::GetIO().AddKeyEvent(static_cast<ImGuiKey>(key), down);
 }
 bool mod_lua::overlay_pending() {
-  if (visible) {
+  static bool was_visible = false;  // (one more frame after closing, without the window)
+  if (const bool now = visible; std::exchange(was_visible, now) || now) {
     std::lock_guard lock(lua_mutex());
     if (!app_entries_installed()) service_ui_frame();  // (before the first village or quest, BeginRendering isn't ours)
   }

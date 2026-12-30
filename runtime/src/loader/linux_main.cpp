@@ -122,7 +122,8 @@ void toggle_mod_ui() {
 
 // The MOD UI's share of the input: L3 + R3 open and close it, and it has the controller while it's open.
 bool mod_ui_event(const SDL_Event& e) {
-    static bool finger = false, sticks[2] = {};
+    static bool sticks[2] = {};
+    static SDL_FingerID ui_finger = 0;  // the one the UI follows until it lifts (0 is never a finger)
     switch (e.type) {
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP: {
@@ -147,9 +148,13 @@ bool mod_ui_event(const SDL_Event& e) {
             int w = 0, h = 0;
             SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(g_cfg.native_window), &w, &h);
             const float x = e.tfinger.x * static_cast<float>(w), y = e.tfinger.y * static_cast<float>(h);
-            if (e.type == SDL_EVENT_FINGER_DOWN) finger = mod_lua::ui_visible() || mod_lua::ui_window_at(x, y);
-            if (finger) mod_lua::ui_touch(x, y, e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION);
-            return finger;
+            const bool touching = e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION;
+            if (e.type == SDL_EVENT_FINGER_DOWN && !ui_finger && (mod_lua::ui_visible() || mod_lua::ui_window_at(x, y)))
+                ui_finger = e.tfinger.fingerID;
+            if (e.tfinger.fingerID != ui_finger) return touching && mod_lua::ui_visible();
+            mod_lua::ui_touch(x, y, touching);
+            if (!touching) ui_finger = 0;
+            return true;
         }
         default: return false;
     }
