@@ -1794,9 +1794,13 @@ void mod_lua::draw_overlay(const NnsdkOverlayFrame &target) {
     };
     ImGui_ImplVulkan_Init(&info);
   }
-  if (std::exchange(fonts_stale, false)) ImGui_ImplVulkan_CreateFontsTexture();
+  static ImTextureID font_texture{};  // the one on the GPU: the atlas's own id is cleared while it is rebuilt
+  if (std::exchange(fonts_stale, false)) {
+    ImGui_ImplVulkan_CreateFontsTexture();
+    font_texture = io.Fonts->TexID;
+  }
   for (ImDrawList *list : frame.CmdLists)
-    for (ImDrawCmd &cmd : list->CmdBuffer) cmd.TextureId = io.Fonts->TexID;  // (the only texture there is here)
+    for (ImDrawCmd &cmd : list->CmdBuffer) cmd.TextureId = font_texture;  // (the only texture there is here)
   ImGui_ImplVulkan_RenderDrawData(&frame, target.commands);
 }
 #endif

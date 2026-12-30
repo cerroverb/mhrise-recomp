@@ -3951,7 +3951,10 @@ void Executor::apply(const Command& c) {
                 if (frame_ == trace_frame_ && v.address)
                     NVN_LOG("F ReportValue %u -> %#llx (había %08x)\n", v.value, static_cast<unsigned long long>(v.address),
                             *reinterpret_cast<const uint32_t*>(v.address));
-                if (v.address) *reinterpret_cast<volatile uint32_t*>(v.address) = v.value;
+                if (v.address) {
+                    *reinterpret_cast<volatile uint32_t*>(v.address) = v.value;
+                    hash_ahead_.written(v.address, sizeof v.value);
+                }
             } else if constexpr (std::is_same_v<T, cmd::CopyBuffer>) {
                 if (frame_ == trace_frame_)
                     NVN_LOG("F CopyBuffer %#llx -> %#llx (%llu bytes)\n", (unsigned long long)v.src, (unsigned long long)v.dst,

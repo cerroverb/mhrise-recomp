@@ -1,7 +1,8 @@
 #pragma once
 // The fingerprints of textures and meshes (did the CPU rewrite them?) on a thread of its own. A submit checks nearly the
 // same memory as the same submit of the last frame, in the same order, so the thread goes through that list from the start
-// of the submit, and NvnSubmit takes the results as it gets to them. What isn't done yet it does itself.
+// of the submit, and NvnSubmit takes the results as it gets to them. What isn't done yet it does itself. The list is a
+// frame old, so the game may have freed some of it: a read that faults is given up (watch::try_read).
 
 #include <pthread.h>
 
@@ -14,6 +15,8 @@
 #include <optional>
 #include <thread>
 #include <vector>
+
+#include "nnsdk/watch.h"
 
 namespace nvn {
 
@@ -40,7 +43,7 @@ public:
             while (index_[slot]) slot = (slot + 1) & (index_.size() - 1);
             index_[slot] = static_cast<uint32_t>(k + 1);
         }
-        active_ = true;
+        __atomic_store_n(&active_, true, __ATOMIC_RELEASE);
         {
             std::lock_guard lock(mutex_);
             next_ = 0;
@@ -51,7 +54,7 @@ public:
 
     void stop() {
         if (!active_) return;
-        active_ = false;
+        __atomic_store_n(&active_, false, __ATOMIC_RELEASE);
         std::unique_lock lock(mutex_);
         __atomic_store_n(&open_, false, __ATOMIC_RELAXED);
         done_.wait(lock, [this] { return !busy_; });
@@ -70,11 +73,12 @@ public:
         return how(data, size);
     }
 
-    // The executor itself wrote game memory: what was fingerprinted there in this submit no longer counts.
+    // The executor itself wrote game memory: what was fingerprinted there in this submit no longer counts. Any thread
+    // (a readback is delivered by whoever waits for the fence), after its write.
     void written(uint64_t address, size_t size) {
-        if (!active_ || !size) return;
+        if (!__atomic_load_n(&active_, __ATOMIC_ACQUIRE) || !size) return;
         for (uint64_t page = address >> kPageBits; page <= (address + size - 1) >> kPageBits; page++)
-            written_[page / 64 % written_.size()] |= uint64_t{1} << (page % 64);
+            __atomic_fetch_or(&written_[page / 64 % written_.size()], uint64_t{1} << (page % 64), __ATOMIC_RELEASE);
     }
 
     // With the executor lock: this memory is about to be unmapped.
@@ -109,8 +113,18 @@ private:
     bool was_written(const uint8_t* data, size_t size) const {
         const uint64_t address = reinterpret_cast<uint64_t>(data);
         for (uint64_t page = address >> kPageBits; page <= (address + size - 1) >> kPageBits; page++)
-            if (written_[page / 64 % written_.size()] & uint64_t{1} << (page % 64)) return true;
+            if (__atomic_load_n(&written_[page / 64 % written_.size()], __ATOMIC_ACQUIRE) & uint64_t{1} << (page % 64)) return true;
         return false;
+    }
+    void run_jobs() {
+        while (__atomic_load_n(&open_, __ATOMIC_RELAXED) && next_ < jobs_.size()) {
+            Job& job = jobs_[next_++];
+            uint8_t state = kWaiting;
+            if (!__atomic_compare_exchange_n(&job.state, &state, kRunning, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
+            running_ = &job;
+            job.print = job.how(job.data, job.size);
+            __atomic_store_n(&job.state, kDone, __ATOMIC_RELEASE);
+        }
     }
     void loop() {
         pthread_setname_np(pthread_self(), "HashAhead");
@@ -119,13 +133,8 @@ private:
             work_.wait(lock, [this] { return open_ && next_ < jobs_.size(); });
             busy_ = true;
             lock.unlock();
-            while (__atomic_load_n(&open_, __ATOMIC_RELAXED) && next_ < jobs_.size()) {
-                Job& job = jobs_[next_++];
-                uint8_t state = kWaiting;
-                if (!__atomic_compare_exchange_n(&job.state, &state, kRunning, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
-                job.print = job.how(job.data, job.size);
-                __atomic_store_n(&job.state, kDone, __ATOMIC_RELEASE);
-            }
+            while (!nnsdk::watch::try_read([](void* self) { static_cast<HashAhead*>(self)->run_jobs(); }, this))
+                __atomic_store_n(&running_->state, kTaken, __ATOMIC_RELEASE);  // unmapped: left to whoever asks for it
             lock.lock();
             busy_ = false;
             done_.notify_all();
@@ -143,6 +152,7 @@ private:
     std::mutex mutex_;
     std::condition_variable work_, done_;
     size_t next_ = 0;
+    Job* running_ = nullptr;  // the thread's job, for a read that faults
     bool open_ = false, busy_ = false;
 };
 

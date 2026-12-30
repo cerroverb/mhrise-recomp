@@ -724,7 +724,10 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     }
     hud::record(slot.hud, slot.cmd, target.image, w.extent, w.format);
 #ifndef __ANDROID__
-    overlay::record(slot.cmd, w, target.image);
+    {
+        std::lock_guard queue_lock(vk_queue_mutex());  // a changed font texture goes up on the queue
+        overlay::record(slot.cmd, w, target.image);
+    }
 #endif
     const auto final_layout = slot.probe.record(slot.cmd, t, crop, w, target.image, path);
     present_image_barrier(slot.cmd, target.image, final_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);

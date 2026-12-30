@@ -25,7 +25,7 @@ rmdir "$TP/sirit/externals/SPIRV-Headers" 2> /dev/null || true
 # Linux has no NDK to take SPIRV-Tools from: the same release from its repository, with the SPIRV-Headers its DEPS names.
 if [ "$(uname -s)-$(uname -m)" = Linux-aarch64 ]; then
   clone SPIRV-Tools https://github.com/KhronosGroup/SPIRV-Tools.git v2022.4
-  if [ ! -d "$TP/SPIRV-Tools/external/spirv-headers" ]; then
+  if [ ! -f "$TP/SPIRV-Tools/external/spirv-headers/include/spirv/unified1/spirv.h" ]; then
     git init -q "$TP/SPIRV-Tools/external/spirv-headers"
     git -C "$TP/SPIRV-Tools/external/spirv-headers" fetch -q --depth 1 https://github.com/KhronosGroup/SPIRV-Headers.git \
       85a1ed200d50660786c1a88d9166e871123cce39

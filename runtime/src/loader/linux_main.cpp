@@ -70,6 +70,7 @@ void read_axes(SDL_Gamepad* pad) {
 void release_pad() {
     for (auto& s : g_input.sticks) s = 0;
     g_key_buttons = g_axis_buttons = 0;
+    g_input.latched = 0;
     publish();
 }
 

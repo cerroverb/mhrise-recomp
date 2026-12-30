@@ -1,7 +1,5 @@
 #include "linux/overlay.h"
 
-#include <mutex>
-
 #include "nnsdk/host.h"
 #include "nnsdk/nvn/commands.h"
 #include "nnsdk/nvn/nvn.h"
@@ -90,10 +88,7 @@ void record(VkCommandBuffer cmd, const Window& window, VkImage image) {
     for (const PresentImage& target : window.images)
         if (target.image == image) begin.framebuffer = target.framebuffer;
     vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    {
-        std::lock_guard queue_lock(vk_queue_mutex());  // a changed font texture goes up on the queue
-        host.draw_overlay({c->instance, c->gpu, c->device, c->queue, c->queue_family, begin.renderPass, cmd});
-    }
+    host.draw_overlay({c->instance, c->gpu, c->device, c->queue, c->queue_family, begin.renderPass, cmd});
     vkCmdEndRenderPass(cmd);
 }
 

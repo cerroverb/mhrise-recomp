@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 constexpr size_t PROP_VALUE_MAX = 92;
@@ -27,7 +28,10 @@ inline std::string system_timezone() {
     const std::string target = std::filesystem::read_symlink("/etc/localtime", missing).string();
     const std::string folder = "zoneinfo/";
     const size_t at = target.find(folder);
-    return at == std::string::npos ? std::string() : target.substr(at + folder.size());
+    if (at != std::string::npos) return target.substr(at + folder.size());
+    std::string zone;  // /etc/localtime as a copy of the zone file: the name is in /etc/timezone, where there is one
+    std::getline(std::ifstream("/etc/timezone"), zone);
+    return zone;
 }
 
 inline int __system_property_get(const char* name, char* value) {
