@@ -35,6 +35,7 @@ if(NOT MHRISE_LOADER_ONLY)
 add_library(nnsdk SHARED
   src/nnsdk/account.cpp
   src/nnsdk/cheats.cpp
+  src/nnsdk/game_fixes.cpp
   src/nnsdk/audio.cpp
   src/nnsdk/codec.cpp
   src/nnsdk/cxx.cpp

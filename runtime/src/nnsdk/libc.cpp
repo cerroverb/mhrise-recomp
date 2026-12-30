@@ -33,6 +33,7 @@ void start_cheats();  // cheats.cpp
 
 extern "C" void nnsdk_attach(const NnsdkHost* host) {
     g_host = *host;
+    nnsdk::fix_game_code();
     nnsdk::start_cheats();
 }
 

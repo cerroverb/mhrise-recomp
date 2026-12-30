@@ -16,5 +16,7 @@ bool docked();
 
 // Replaces one instruction of main's code (cheats.cpp)
 bool write_main_code(size_t offset, uint32_t instruction);
+// From nnsdk_attach (game_fixes.cpp)
+void fix_game_code();
 
 }  // namespace nnsdk
