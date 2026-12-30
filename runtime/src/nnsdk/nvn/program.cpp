@@ -171,25 +171,34 @@ bool c1_allowed(uint64_t print) { return listed_in("with_c1", print); }
 // spirv-opt (the BRX rule below), not every compute. spirv-opt on a new compute shader froze the game for seconds the
 // first time an attack or effect used it (4 shaders, 4.3 s on an A725 with Turnip). <data>/spirv_opt_compute: every
 // compute shader again, as before.
-bool mesa_driver() {
-    static const bool yes = [] {
-        nvn::VkContext* c = nvn::vk();
-        if (!c) return false;
+VkDriverId driver_id() {
+    static const VkDriverId id = [] {
         VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
-        if (vkGetPhysicalDeviceProperties2) vkGetPhysicalDeviceProperties2(c->gpu, &p2);
-        switch (driver.driverID) {
-            case VK_DRIVER_ID_MESA_TURNIP:
-            case VK_DRIVER_ID_MESA_PANVK:
-            case VK_DRIVER_ID_MESA_RADV:
-            case VK_DRIVER_ID_MESA_LLVMPIPE:
-            case VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA:
-                return true;
-            default:
-                return false;
-        }
+        if (nvn::VkContext* c = nvn::vk(); c && vkGetPhysicalDeviceProperties2) vkGetPhysicalDeviceProperties2(c->gpu, &p2);
+        return driver.driverID;
     }();
-    return yes;
+    return id;
+}
+
+bool mesa_driver() {
+    switch (driver_id()) {
+        case VK_DRIVER_ID_MESA_TURNIP:
+        case VK_DRIVER_ID_MESA_PANVK:
+        case VK_DRIVER_ID_MESA_RADV:
+        case VK_DRIVER_ID_MESA_LLVMPIPE:
+        case VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Turnip compiles a BRX's flow fine without spirv-opt, which took 0.4 s for each of an attack's particle shaders (the
+// game stood still 1.4 s). <data>/spirv_opt_brx: through spirv-opt there too
+bool optimize_switches() {
+    if (driver_id() == VK_DRIVER_ID_MESA_TURNIP) return NVN_FLAG("spirv_opt_brx");
+    return !NVN_FLAG("no_spirv_opt_brx");
 }
 
 uint32_t spirv_opt_stages() {
@@ -546,7 +555,7 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
     // al arrancar: como antes.
     const uint32_t stage_bit = 1u << static_cast<uint32_t>(out.shader.stage);
     // (Compute shaders too, on Mesa drivers, where they don't all go through spirv-opt.)
-    if (ok && out.shader.has_brx && !(options.optimize_stages & stage_bit) && !NVN_FLAG("no_spirv_opt_brx")) {
+    if (ok && out.shader.has_brx && !(options.optimize_stages & stage_bit) && optimize_switches()) {
         nvnshader::Options opt = options;
         opt.optimize_stages |= stage_bit;
         nvn::spirv_cache::Key opt_key;
