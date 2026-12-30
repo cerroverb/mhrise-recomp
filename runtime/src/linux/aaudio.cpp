@@ -4,6 +4,7 @@
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_hints.h>
 
+#include <atomic>
 #include <cstdio>
 #include <vector>
 
@@ -17,6 +18,8 @@ struct AAudioStream {
     AAudioStreamBuilder config;
     SDL_AudioStream* sdl = nullptr;
     int32_t burst = 0;
+    // SDL's own answer needs the stream's lock, which it holds during the callback (deadlock with the caller's mutex)
+    std::atomic<bool> started{false};
     std::vector<int16_t> pcm;
 };
 
@@ -67,10 +70,14 @@ aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder* b, AAudioStr
 }
 
 aaudio_result_t AAudioStream_requestStart(AAudioStream* s) {
-    return SDL_ResumeAudioStreamDevice(s->sdl) ? AAUDIO_OK : AAUDIO_ERROR_UNAVAILABLE;
+    if (!SDL_ResumeAudioStreamDevice(s->sdl)) return AAUDIO_ERROR_UNAVAILABLE;
+    s->started = true;
+    return AAUDIO_OK;
 }
 aaudio_result_t AAudioStream_requestPause(AAudioStream* s) {
-    return SDL_PauseAudioStreamDevice(s->sdl) ? AAUDIO_OK : AAUDIO_ERROR_UNAVAILABLE;
+    if (!SDL_PauseAudioStreamDevice(s->sdl)) return AAUDIO_ERROR_UNAVAILABLE;
+    s->started = false;
+    return AAUDIO_OK;
 }
 aaudio_result_t AAudioStream_requestStop(AAudioStream* s) { return AAudioStream_requestPause(s); }
 aaudio_result_t AAudioStream_close(AAudioStream* s) {
@@ -82,7 +89,7 @@ int32_t AAudioStream_getFramesPerBurst(AAudioStream* s) { return s->burst; }
 int32_t AAudioStream_getBufferSizeInFrames(AAudioStream* s) { return s->burst; }
 int32_t AAudioStream_getSampleRate(AAudioStream* s) { return s->config.rate; }
 int32_t AAudioStream_getChannelCount(AAudioStream* s) { return s->config.channels; }
-int32_t AAudioStream_getState(AAudioStream* s) { return SDL_AudioStreamDevicePaused(s->sdl) ? 0 : 1; }
+int32_t AAudioStream_getState(AAudioStream* s) { return s->started ? 1 : 0; }
 int32_t AAudioStream_getXRunCount(AAudioStream*) { return 0; }
 const char* AAudio_convertResultToText(aaudio_result_t r) { return r == AAUDIO_OK ? "OK" : SDL_GetError(); }
 const char* AAudio_convertStreamStateToText(int32_t state) { return state ? "started" : "paused"; }
