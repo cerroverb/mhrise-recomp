@@ -730,6 +730,17 @@ void set_stage_constants(nvn::ProgramStage& stage) {
 // spirv.bin hasta su tope (128 MB) y dobló pipelines.bin (35 → 72 MB, las pipelines que calienta); al guardarlos la SD
 // se saturaba (69 % de espera de E/S) y el juego, que lee sus datos de la misma SD, iba a 1 fps en el tablón de misiones
 // (5-11). Las pipelines gráficas en segundo plano (executor.cpp) son las que quitan los tirones del combate.
+// On by default on Linux (<data>/no_shader_preload, live, turns it off): an attack's particle shaders cost 0.5 s of
+// freeze the first time on an Adreno 830. Only the large ones, about 250 of the 750 compute shaders pinned in a hunt.
+bool preload_on() {
+#ifdef __ANDROID__
+    return NVN_FLAG("shader_preload");
+#else
+    return !NVN_FLAG("no_shader_preload");
+#endif
+}
+constexpr size_t kPreloadMinCode = 32 << 10;
+
 struct PrefetchJob {
     uint64_t code;
     const void* control;
@@ -811,9 +822,10 @@ void prefetch_loop() {
             g_prefetch_queue.pop_back();
         }
         std::this_thread::sleep_until(job.at + std::chrono::milliseconds(50));
-        if (!NVN_FLAG("shader_preload")) continue;
+        if (!preload_on()) continue;
         Snapshot first, second;
         if (!take_snapshot(job.code, job.control, first) || !known_stage(first) || !compute_snapshot(first)) continue;
+        if (first.code.size() < kPreloadMinCode) continue;
         if (available_mb() < 1536) {  // el sistema va justo: más tarde
             std::this_thread::sleep_for(std::chrono::seconds(2));
             job.at = std::chrono::steady_clock::now();
@@ -843,7 +855,7 @@ void prefetch_loop() {
 }
 
 void prefetch(uint64_t code, const void* control) {
-    if (!code || !NVN_FLAG("shader_preload")) return;
+    if (!code || !preload_on()) return;
     static std::once_flag started;
     std::call_once(started, [] {
         std::thread(prefetch_loop).detach();  // vive lo que el proceso
