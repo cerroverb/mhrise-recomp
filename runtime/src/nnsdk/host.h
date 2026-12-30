@@ -63,6 +63,7 @@ struct NnsdkOverlayFrame {
     uint32_t queue_family;
     struct VkRenderPass_T* render_pass;
     struct VkCommandBuffer_T* commands;
+    float hdr_white_nits;  // the swapchain is HDR10, with this light for white (0: it is sRGB)
 };
 
 struct NnsdkHost {

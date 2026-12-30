@@ -146,6 +146,7 @@ struct Texture {
     uint64_t content_version = 1;  // image writes invalidate a sampled attachment snapshot
     uint32_t returned = 0;         // times its level 0 went back to its memory (linear: the CPU reads it, executor.cpp)
     bool rt_recurring = false;
+    bool hdr_picture = false;    // a window texture with <data>/hdr: 16-bit float, the picture goes on above 1
     bool storage_image = false;  // la imagen se creó con STORAGE: se puede enlazar como imagen (ejecutor)
     bool uploaded = false;
     bool mapping_changed = false;  // Atomic access after registration: MapVirtual can run on the streaming thread.
@@ -333,6 +334,7 @@ struct Window {
     // texturas de 1920x1080 y recorta.
     VkRect2D crop{};
     bool rebuild = false;
+    bool hdr10 = false;          // the swapchain is HDR10 (hdr.h)
     bool capture_layers = false; // this swapchain was created with transfer source usage
 };
 

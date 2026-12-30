@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "nnsdk/nvn/driver.h"
+#include "nnsdk/nvn/hdr.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/record_thread.h"
 #include "nnsdk/ini.h"
@@ -148,6 +149,8 @@ bool create(VkContext& c, bool system_driver) {
         instance_ext.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
         instance_ext.push_back(VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
     }
+    if (hdr::wanted() && supports(available, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
+        instance_ext.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = static_cast<uint32_t>(instance_ext.size());

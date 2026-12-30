@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iterator>
 
+#include "nnsdk/nvn/hdr.h"
 #include "nnsdk/runtime.h"
 
 namespace {
@@ -49,9 +50,42 @@ void fix_camera_follow() {
     printf("[game fix] camera follow\n");
 }
 
+bool g_hdr_tone_map = false;
+
+// Scene in HDR (<data>/hdr, at start): the post process asks the renderer's features whether the display is HDR, and
+// then leaves out the tone mapping's clamp at 1. The output pass has to go on writing sRGB: the port makes the HDR10
+// picture from it (hdr10.comp)
+void tone_map_for_hdr() {
+    struct Read {
+        size_t offset;
+        uint32_t load;  // ldr or ldrb wN, [xM, #2892]
+    };
+    constexpr Read kReads[] = {{0x7786938, 0x396d3108}, {0x7786c10, 0x396d3108}, {0x7787340, 0x396d314a},
+                               {0x7825540, 0x396d3108}, {0x7827828, 0xb94b4d29}, {0x7828d14, 0x396d3129},
+                               {0x7829904, 0x396d3129}};
+    constexpr uint32_t kMovHdrBit = 0x52800200;  // mov wN, #0x10
+    for (const Read& read : kReads)
+        if (!holds(read.offset, read.load)) return;
+    for (const Read& read : kReads)
+        if (!nnsdk::write_main_code(read.offset, kMovHdrBit | (read.load & 31))) return;
+    g_hdr_tone_map = true;
+    printf("[game fix] tone mapping for HDR\n");
+}
+
 }  // namespace
+
+void nnsdk::set_scene_peak(float peak) {
+    if (!g_hdr_tone_map) return;
+    constexpr size_t kRenderSettings = 0x1295b5c0, kDisplayMaxNits = 112;
+    uint8_t* settings;
+    memcpy(&settings, host().main_base + kRenderSettings, sizeof settings);
+    if (!settings) return;
+    const float nits = peak * 100;  // the game's white is 100
+    memcpy(settings + kDisplayMaxNits, &nits, sizeof nits);
+}
 
 void nnsdk::fix_game_code() {
     fix_trail_fade();
     fix_camera_follow();
+    if (nvn::hdr::wanted()) tone_map_for_hdr();
 }

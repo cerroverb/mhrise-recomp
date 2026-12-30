@@ -46,6 +46,11 @@ const std::vector<Section> &sections() {
             {{"16:9 (the game's)", nullptr}, {"16:10", "view_16_10"}, {"4:3", "view_4_3"}, {"21:9", "view_21_9"}}},
            on_unless("FSR upscaling", "AMD FSR 1 scales the picture to the screen. Off: linear scaling.", "no_fsr"),
            on_off("FXAA", "Softens edges before FSR scales the picture. Not applied with FSR off.", "fxaa"),
+           on_off("HDR (next start)", "For an HDR10 screen with HDR turned on in the system. The picture is scaled without FSR "
+                  "and FXAA, and frame generation stays off.", "hdr"),
+           {"HDR brightness", "The light of plain white, such as menus and text. Highlights go above it.",
+            {{"203 nits", nullptr}, {"100 nits", "hdr_white_100"}, {"150 nits", "hdr_white_150"},
+             {"300 nits", "hdr_white_300"}, {"400 nits", "hdr_white_400"}}},
            {"FPS limit", "The game keeps its normal speed at every limit.",
             {{"30 (the game's)", nullptr}, {"20", "fps_20"}, {"25", "fps_25"}, {"40", "fps_40"}, {"45", "fps_45"},
              {"60", "60fps"}, {"120", "fps_120"}}},

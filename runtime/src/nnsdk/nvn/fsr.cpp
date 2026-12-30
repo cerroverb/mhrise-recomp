@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "nnsdk/nvn/flags.h"
+#include "nnsdk/nvn/hdr.h"
 #include "nnsdk/nvn/commands.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/shaders/spirv.h"
@@ -28,8 +29,8 @@ uint32_t find_memory(uint32_t bits, VkMemoryPropertyFlags props) {
 
 class Fsr {
 public:
-    void release_if_resized(VkExtent2D out) {
-        if (!mid_.image || (extent_.width == out.width && extent_.height == out.height)) return;
+    void release_if_resized(VkExtent2D out, VkFormat format) {
+        if (!out_.image || (extent_.width == out.width && extent_.height == out.height && format_ == format)) return;
         // Called between pictures, before either producer records. Retire the shared working
         // images only when the actual output rectangle changes.
         VkContext* c = vk();
@@ -41,8 +42,9 @@ public:
     }
     bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D in, VkExtent2D viewport, VkImage dst, VkFormat format,
                 VkExtent2D out, VkOffset2D at) {
-        if (failed_ || !src || format != VK_FORMAT_R8G8B8A8_UNORM || NVN_FLAG("no_fsr")) return false;
-        if (!setup() || !images(out)) return false;
+        const bool hdr10 = format == kHdr10Format;
+        if (failed_ || !src || (!hdr10 && (format != VK_FORMAT_R8G8B8A8_UNORM || NVN_FLAG("no_fsr")))) return false;
+        if (!setup() || !images(out, format)) return false;
 
         // Lo de antes en la cola (el frame del juego, el FSR del frame anterior que leía estas imágenes) antes que esto.
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -51,6 +53,13 @@ public:
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
                              nullptr, 0, nullptr);
 
+        if (hdr10) {
+            const float constants[4] = {float(viewport.width) / in.width / out.width,
+                                        float(viewport.height) / in.height / out.height, white_nits()};
+            dispatch(cmd, hdr10_, src, out_.view, constants, sizeof constants, out);
+            copy_out(cmd, dst, out, at);
+            return true;
+        }
         if (antialias(cmd, src, in)) {
             src = aa_.view;
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
@@ -76,19 +85,23 @@ public:
         // RCAS: de mid_ a out_, con la nitidez en "stops" (0 = la máxima; 0,25 un poco menos, sin halos).
         const uint32_t rcas[4] = {as_uint(std::exp2(-0.25f)), 0, 0, 0};
         dispatch(cmd, rcas_, mid_.view, out_.view, rcas, sizeof rcas, out);
+        copy_out(cmd, dst, out, at);
+        return true;
+    }
+
+private:
+    void copy_out(VkCommandBuffer cmd, VkImage dst, VkExtent2D out, VkOffset2D at) {
+        VkMemoryBarrier rw{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        rw.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         rw.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &rw, 0, nullptr,
                              0, nullptr);
-
         VkImageCopy region{};
         region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.extent = {out.width, out.height, 1};
         region.dstOffset = {at.x, at.y, 0};
         vkCmdCopyImage(cmd, out_.image, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-        return true;
     }
-
-private:
     struct Image {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -147,6 +160,7 @@ private:
             (!pipeline(easu_, k_fsr_easu_spv, sizeof k_fsr_easu_spv) || !pipeline(rcas_, k_fsr_rcas_spv, sizeof k_fsr_rcas_spv)))
             return fail("no se crearon sus pipelines");
         NVN_LOG("fsr: listo (EASU + RCAS, %s)\n", half ? "FP16" : "FP32");
+        if (hdr::wanted() && !pipeline(hdr10_, k_hdr10_spv, sizeof k_hdr10_spv)) return fail("no HDR10 pipeline");
         if (!pipeline(fxaa_, k_fxaa_spv, sizeof k_fxaa_spv)) NVN_LOG("fxaa: its pipeline could not be made; off\n");
         return true;
     }
@@ -169,11 +183,11 @@ private:
         return r == VK_SUCCESS;
     }
 
-    bool image(Image& img, VkExtent2D extent, VkImageUsageFlags usage) {
+    bool image(Image& img, VkExtent2D extent, VkImageUsageFlags usage, VkFormat format = VK_FORMAT_R8G8B8A8_UNORM) {
         VkContext* c = vk();
         VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ii.imageType = VK_IMAGE_TYPE_2D;
-        ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ii.format = format;
         ii.extent = {extent.width, extent.height, 1};
         ii.mipLevels = ii.arrayLayers = 1;
         ii.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -192,21 +206,22 @@ private:
         VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         vi.image = img.image;
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+        vi.format = format;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         return vkCreateImageView(c->device, &vi, nullptr, &img.view) == VK_SUCCESS;
     }
 
-    bool images(VkExtent2D out) {
-        if (mid_.image && extent_.width == out.width && extent_.height == out.height) return true;
-        if (mid_.image) return false;
+    bool images(VkExtent2D out, VkFormat format) {
+        if (out_.image) return extent_.width == out.width && extent_.height == out.height && format_ == format;
+        const VkFormat stored = format == kHdr10Format ? VK_FORMAT_R32_UINT : format;  // (the GPU may not store 10 bits)
         if (!image(mid_, out, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT) ||
-            !image(out_, out, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
+            !image(out_, out, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, stored)) {
             release(mid_);
             release(out_);
             return fail("no se crearon sus imágenes");
         }
         extent_ = out;
+        format_ = format;
         pending_layout_ = true;
         return true;
     }
@@ -274,16 +289,26 @@ private:
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    Pass easu_, rcas_, fxaa_;
+    Pass easu_, rcas_, fxaa_, hdr10_;
     Image mid_, out_, aa_;
     VkExtent2D extent_{}, aa_extent_{};
+    VkFormat format_ = VK_FORMAT_UNDEFINED;
 };
 
 Fsr g_fsr;
 
 }  // namespace
 
-void release_if_resized(VkExtent2D output) { g_fsr.release_if_resized(output); }
+// The light of the game's white. 203 is ITU-R BT.2408's
+float white_nits() {
+    if (NVN_FLAG("hdr_white_100")) return 100;
+    if (NVN_FLAG("hdr_white_150")) return 150;
+    if (NVN_FLAG("hdr_white_300")) return 300;
+    if (NVN_FLAG("hdr_white_400")) return 400;
+    return 203;
+}
+
+void release_if_resized(VkExtent2D output, VkFormat format) { g_fsr.release_if_resized(output, format); }
 
 bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExtent2D viewport, VkImage dst,
             VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset) {

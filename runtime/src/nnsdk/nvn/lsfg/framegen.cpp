@@ -572,7 +572,7 @@ bool FrameGen::record_blit(hud::Uploads& uploads, VkCommandBuffer blit, const Wi
 }
 
 void FrameGen::present(Window& w, ResourceRef<Texture> source) {
-    const bool on = NVN_FLAG("lsfg");
+    const bool on = NVN_FLAG("lsfg") && !w.hdr10;  // (its pictures stop at white)
     const Clock::time_point now = Clock::now();
     const double dt = last_ == Clock::time_point{} ? 0.0 : ms_between(last_, now);
     last_ = now;

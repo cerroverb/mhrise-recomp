@@ -58,6 +58,7 @@
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/flags.h"
+#include "nnsdk/nvn/fsr.h"
 #include "nnsdk/runtime.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/formats.h"
@@ -4091,7 +4092,7 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
         t.vk_failed = true;
         return false;
     }
-    VkFormat format = f->vk;
+    VkFormat format = t.hdr_picture ? VK_FORMAT_R16G16B16A16_SFLOAT : f->vk;
     VkFormatProperties fp;
     vkGetPhysicalDeviceFormatProperties(c->gpu, format, &fp);
     // BCn en una GPU que no lo lee (Mali, PowerVR…): la imagen, sin comprimir, y cada nivel se descomprime al subirlo
@@ -4753,6 +4754,10 @@ bool Executor::decode_level(Texture& t, const LevelLayout& lv, const uint8_t* bl
 
 void Executor::upload(Texture& t) {
     if (!t.storage || !t.image) return;
+    if (t.hdr_picture) {  // the GPU draws all of it, and the game's memory has another format
+        t.uploaded = true;
+        return;
+    }
     ++texture_events_;
     LoadTimer timer(*this, kLdUpload, t.layout.total_size());
     if (std::find(frame_uploads_.begin(), frame_uploads_.end(), &t) == frame_uploads_.end()) frame_uploads_.push_back(&t);
@@ -10891,7 +10896,9 @@ PicturePath Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkForm
         fsr_guard_off_ = false, fsr_guard_frames_ = 0;
     }
     const VkExtent2D size{static_cast<uint32_t>(t.desc.width), static_cast<uint32_t>(t.desc.height)};
-    const VkImageView fsr_view = fsr_ok && crop.offset.x == 0 && crop.offset.y == 0 ? view(t, {}, ViewUse::Sampled) : VK_NULL_HANDLE;
+    const bool whole = crop.offset.x == 0 && crop.offset.y == 0;
+    const VkImageView fsr_view =
+        whole && (fsr_ok || format == fsr::kHdr10Format) ? view(t, {}, ViewUse::Sampled) : VK_NULL_HANDLE;
     return compose_picture(cmd, t.image, fsr_view, size, crop, dst, format, extent);
 }
 

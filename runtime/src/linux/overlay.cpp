@@ -2,6 +2,7 @@
 
 #include "nnsdk/host.h"
 #include "nnsdk/nvn/commands.h"
+#include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/vk.h"
 #include "nnsdk/runtime.h"
@@ -88,7 +89,8 @@ void record(VkCommandBuffer cmd, const Window& window, VkImage image) {
     for (const PresentImage& target : window.images)
         if (target.image == image) begin.framebuffer = target.framebuffer;
     vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
-    host.draw_overlay({c->instance, c->gpu, c->device, c->queue, c->queue_family, begin.renderPass, cmd});
+    host.draw_overlay({c->instance, c->gpu, c->device, c->queue, c->queue_family, begin.renderPass, cmd,
+                       window.hdr10 ? fsr::white_nits() : 0});
     vkCmdEndRenderPass(cmd);
 }
 

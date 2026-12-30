@@ -13,6 +13,7 @@
 #else
 #include "loader/settings_ui.h"
 #include "nnsdk/host.h"
+#include "nnsdk/nvn/hdr.h"
 #include <backends/imgui_impl_vulkan.h>
 #include <SDL3/SDL_vulkan.h>
 #include <fontconfig/fontconfig.h>
@@ -1291,6 +1292,7 @@ void bind_d2d_images(ImDrawData *data) {
 std::mutex frame_mutex;
 ImDrawData frame;
 std::atomic<bool> frame_drawn = false;
+bool frame_hdr10 = false;  // `frame`'s colours are already the swapchain's
 bool fonts_rebuilt = false, fonts_stale = false;  // the atlas changed; the texture on the GPU is behind `frame`'s
 
 void clear_frame() {
@@ -1301,10 +1303,25 @@ void publish_frame() {
   std::lock_guard lock(frame_mutex);
   clear_frame();
   frame = *ImGui::GetDrawData();
+  frame_hdr10 = false;
   for (ImDrawList *&list : frame.CmdLists) list = list->CloneOutput();
   fonts_stale |= fonts_rebuilt;
   fonts_rebuilt = false;
   frame_drawn = frame.TotalVtxCount > 0;
+}
+void frame_to_hdr10(float white_nits) {
+  ImU32 last = 0, encoded = 0;
+  for (ImDrawList *list : frame.CmdLists)
+    for (ImDrawVert &vertex : list->VtxBuffer) {
+      if (vertex.col != last) {
+        last = vertex.col;
+        ImVec4 color = ImGui::ColorConvertU32ToFloat4(last);
+        const float srgb[3] = {color.x, color.y, color.z};
+        nvn::hdr::to_hdr10(srgb, white_nits, &color.x);
+        encoded = ImGui::ColorConvertFloat4ToU32(color);
+      }
+      vertex.col = encoded;
+    }
 }
 #endif
 ModFontGlyphs::Update expand_fonts() {
@@ -1821,6 +1838,7 @@ void mod_lua::draw_overlay(const NnsdkOverlayFrame &target) {
   }
   for (ImDrawList *list : frame.CmdLists)
     for (ImDrawCmd &cmd : list->CmdBuffer) cmd.TextureId = font_texture;  // (the only texture there is here)
+  if (target.hdr_white_nits > 0 && !std::exchange(frame_hdr10, true)) frame_to_hdr10(target.hdr_white_nits);
   ImGui_ImplVulkan_RenderDrawData(&frame, target.commands);
 }
 #endif

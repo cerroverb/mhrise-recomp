@@ -7,7 +7,11 @@
 
 namespace nvn::fsr {
 
-void release_if_resized(VkExtent2D output);
+// What the HDR10 swapchain has (hdr.h). record() then makes that picture, scaled linearly.
+constexpr VkFormat kHdr10Format = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+
+float white_nits();
+void release_if_resized(VkExtent2D output, VkFormat format);
 
 // Escala src (vista muestreable, en GENERAL, de tamaño src_extent) a dst, una imagen del swapchain en
 // TRANSFER_DST_OPTIMAL (dst_extent, formato dst_format). false si no puede (formato, recursos, push descriptors): quien

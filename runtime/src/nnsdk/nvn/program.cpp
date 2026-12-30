@@ -32,6 +32,7 @@
 #include "nnsdk/nvn/nvn.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/objects.h"
+#include "nnsdk/nvn/hdr.h"
 #include "nnsdk/nvn/spirv_cache.h"
 #include "nvn_shader.h"
 #include "nvn_traductor_huella.h"  // NVN_TRADUCTOR_HUELLA (la genera runtime/recompiler/CMakeLists.txt)
@@ -650,6 +651,8 @@ bool translate_stage(nvn::ProgramStage& out, uint64_t previous_stores = ~0ull, i
         }
         out.shader.count_check = true;
     }
+    if (nvn::hdr::wanted() && print == nvn::hdr::kUpscaleShader)
+        NVN_LOG("hdr: upscale shader %s\n", nvn::hdr::keep_highlights(out.shader.spirv) ? "without its clamp" : "unchanged");
     nvn::VkContext* c = nvn::vk();
     if (VkResult r = nvn::create_shader_module(c->device, out.shader.spirv, &out.module); r != VK_SUCCESS) {
         NVN_LOG("vkCreateShaderModule: %s\n", nvn::vk_result_name(r));

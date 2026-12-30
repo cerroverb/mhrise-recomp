@@ -18,5 +18,7 @@ bool docked();
 bool write_main_code(size_t offset, uint32_t instruction);
 // From nnsdk_attach (game_fixes.cpp)
 void fix_game_code();
+// With <data>/hdr: the brightest the scene's tone mapping goes, in times the game's white
+void set_scene_peak(float peak);
 
 }  // namespace nnsdk

@@ -39,6 +39,7 @@ PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr
         order_present_writes(cmd, target);
     }
     if (fsr_view && fsr::record(cmd, fsr_view, size, crop.extent, target, format, out.extent, out.offset)) return PicturePath::Fsr;
+    if (format == fsr::kHdr10Format) return PicturePath::Clear;  // (a plain copy would come out far too bright)
     sync_image(cmd, source, color, prior_writes, transfer_read);
     VkImageBlit b{};
     b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};

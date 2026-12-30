@@ -27,6 +27,7 @@
 #include "nnsdk/nvn/driver.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/fsr.h"
+#include "nnsdk/nvn/hdr.h"
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/present_probe.h"
@@ -131,7 +132,14 @@ bool build_swapchain(nvn::Window& w) {
     if (vkGetPhysicalDeviceSurfaceFormatsKHR(c->gpu, w.surface, &count, formats.data()) != VK_SUCCESS) return false;
     VkSurfaceFormatKHR format = formats[0];
     for (const VkSurfaceFormatKHR& f : formats)
-        if (f.format == VK_FORMAT_R8G8B8A8_UNORM) format = f;
+        if (f.format == VK_FORMAT_R8G8B8A8_UNORM && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) format = f;
+    w.hdr10 = false;
+    if (nvn::hdr::wanted()) {
+        for (const VkSurfaceFormatKHR& f : formats)
+            if (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
+                format = f, w.hdr10 = true;
+        NVN_LOG("hdr: %s\n", w.hdr10 ? "HDR10 swapchain" : "the display doesn't offer HDR10, the picture is SDR");
+    }
 
     // La pantalla de la Flip es vertical de fábrica (1080x1920) y Android la usa girada: el surface
     // da el tamaño ya en horizontal (1920x1080) con una rotación de 90°. Pretransformar obligaría a
@@ -658,7 +666,7 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     VkContext* c = vk();
     std::lock_guard present_lock(g_present_mutex);
     if (!w.swapchain) return;
-    fsr::release_if_resized(picture_rect(w.extent).extent);
+    fsr::release_if_resized(picture_rect(w.extent).extent, w.format);
     hud::real_frame(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());
     // LSFG 2x encendido: antes del real, el frame intermedio (lsfg/framegen.cpp).
@@ -875,6 +883,7 @@ void nvn::present(Window& w, int index) {
         next_frame();
     }
     log_pace(w);
+    nnsdk::set_scene_peak(w.hdr10 ? std::max(1.0f, hdr::kDisplayPeakNits / fsr::white_nits()) : 1.0f);
     // Rendimiento: frames por segundo cada ~5 s.
     static auto window_start = std::chrono::steady_clock::now();
     static uint64_t window_frames = 0;
@@ -913,7 +922,10 @@ nvn::Boolean nvnWindowInitialize(void* window, const WindowBuilder* b) {
     w.native_window = b->native_window;
     w.present_interval = b->present_interval;
     NVN_LOG("ventana con intervalo de presentación %d\n", w.present_interval);
-    for (int i = 0; i < b->texture_count; ++i) w.textures.push_back(nvn::g_textures.reference(b->textures[i]));
+    for (int i = 0; i < b->texture_count; ++i) {
+        w.textures.push_back(nvn::g_textures.reference(b->textures[i]));
+        w.textures.back()->hdr_picture = nvn::hdr::wanted();
+    }
     std::lock_guard lock(g_present_mutex);
     if (create_swapchain(w)) return 1;
     nvn::g_windows.destroy(window);

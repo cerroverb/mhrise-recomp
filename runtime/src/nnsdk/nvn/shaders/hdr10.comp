@@ -1,0 +1,18 @@
+#version 450
+// The game's picture to HDR10 at the screen's size (fsr.cpp, <data>/hdr). The picture is sRGB that goes on above 1.
+// Rec. 709 to Rec. 2020 is ITU-R BT.2087-0, the PQ curve SMPTE ST 2084. Same as to_hdr10 in hdr.h.
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(push_constant) uniform Const { vec2 step; float white_nits; };  // step: source coordinates per target pixel
+layout(set = 0, binding = 0) uniform sampler2D source;
+layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2D target;  // A2B10G10R10
+
+void main() {
+    ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(at, imageSize(target)))) return;
+    vec3 srgb = max(textureLod(source, (vec2(at) + 0.5) * step, 0.0).rgb, 0.0);
+    vec3 light = mix(pow((srgb + 0.055) / 1.055, vec3(2.4)), srgb / 12.92, lessThanEqual(srgb, vec3(0.04045)));
+    light *= mat3(0.6274, 0.3293, 0.0433, 0.0691, 0.9195, 0.0114, 0.0164, 0.0880, 0.8956);
+    vec3 y = pow(clamp(light * white_nits / 10000.0, 0.0, 1.0), vec3(0.1593017578125));
+    uvec3 pq = uvec3(pow((0.8359375 + 18.8515625 * y) / (1.0 + 18.6875 * y), vec3(78.84375)) * 1023.0 + 0.5);
+    imageStore(target, at, uvec4(3u << 30 | pq.b << 20 | pq.g << 10 | pq.r));
+}
