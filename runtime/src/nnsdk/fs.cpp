@@ -353,11 +353,13 @@ Result OpenFile(FileHandle* out, const char* path, int mode) {
     if (writing && !p.empty()) backup(m, p);
     int fd = p.empty() ? -1 : open(p.c_str(), (writing ? O_RDWR : O_RDONLY) | O_CLOEXEC);
 #ifndef __ANDROID__
-    if (fd < 0 && !p.empty() && errno == ENOENT && nnsdk::steam_textures::serves(path, m.dir, mod_roots())) {
+    const int open_error = errno;
+    if (fd < 0 && !p.empty() && open_error == ENOENT && nnsdk::steam_textures::serves(path, m.dir, mod_roots())) {
         log_open(path, true);
         out->handle = new File{-1, mode, path, true};
         return ResultSuccess;
     }
+    errno = open_error;
 #endif
     log_open(path, fd >= 0);
     if (fd < 0) return p.empty() ? kPathNotFound : from_errno();
