@@ -60,7 +60,8 @@ constexpr size_t kPage = 4096;
 constexpr size_t kConsoleMemory = 0xCD500000;
 // With 12 GB of RAM or more the game gets 6 GB: at 3285 MB it runs out of texture memory above 2560x1440 (render_150)
 const size_t kDeviceMemory = static_cast<size_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<size_t>(sysconf(_SC_PAGESIZE));
-const size_t kTotalMemory = kDeviceMemory >= 11000 * kMB ? 6144 * kMB : kConsoleMemory;
+const bool kExtendedMemory = kDeviceMemory >= 11000 * kMB;
+const size_t kTotalMemory = kExtendedMemory ? 6144 * kMB : kConsoleMemory;
 // Lo que Horizon cuenta como usado antes del heap: las imágenes de main (125 MB de código, 72 MB de rodata, 98 MB de
 // data y 4 MB de bss), sdk y subsdk0.
 constexpr size_t kProgramSize = 320 * kMB;
@@ -239,6 +240,8 @@ void SetDyingMessageRegion(uintptr_t, size_t) {}
 }  // namespace nn::os
 
 namespace nnsdk {
+bool extended_memory() { return kExtendedMemory; }
+
 // Where the game's heap is now (for the cheats' heap-relative addresses): its start and its current size
 void heap_range(uintptr_t* base, size_t* size) {
     std::lock_guard lock(g_m);

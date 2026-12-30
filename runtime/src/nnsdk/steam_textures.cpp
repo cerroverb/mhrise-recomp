@@ -24,6 +24,7 @@
 #include <unordered_set>
 
 #include "nnsdk/ini.h"
+#include "nnsdk/runtime.h"
 
 namespace nnsdk::steam_textures {
 namespace {
@@ -460,6 +461,10 @@ void save_list(const std::string& path, const std::string& stamp, const std::vec
 Source open_source(const std::string& romfs, const std::vector<std::string>& mod_roots) {
     Source s;
     if (!ini::on("pc_textures")) return s;
+    if (!extended_memory()) {
+        printf("[pc textures] off: the game runs out of texture memory with less than 12 GB of RAM\n");
+        return s;
+    }
     const std::string folder = steam_folder();
     s.paks = paks_in(folder.empty() ? "." : folder);
     if (folder.empty() || s.paks.empty()) {

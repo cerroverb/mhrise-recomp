@@ -50,6 +50,14 @@ void fix_camera_follow() {
     printf("[game fix] camera follow\n");
 }
 
+// The game keeps at most 2 GB for textures. A cutscene with pc_textures needs more and crashes without it (main+0x77116b0)
+void raise_texture_memory() {
+    constexpr size_t kLimit = 0x771b514;
+    constexpr uint32_t kMovW2TwoGb = 0x52b00002, kMovW2ThreeGb = 0x52b80002;
+    if (nnsdk::extended_memory() && holds(kLimit, kMovW2TwoGb) && nnsdk::write_main_code(kLimit, kMovW2ThreeGb))
+        printf("[game fix] 3 GB of texture memory\n");
+}
+
 bool g_hdr_tone_map = false;
 
 // Scene in HDR (<data>/hdr, at start): the post process asks the renderer's features whether the display is HDR, and
@@ -87,5 +95,6 @@ void nnsdk::set_scene_peak(float peak) {
 void nnsdk::fix_game_code() {
     fix_trail_fade();
     fix_camera_follow();
+    raise_texture_memory();
     if (nvn::hdr::wanted()) tone_map_for_hdr();
 }

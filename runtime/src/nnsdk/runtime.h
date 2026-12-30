@@ -18,6 +18,8 @@ float view_aspect();
 
 // Replaces one instruction of main's code (cheats.cpp)
 bool write_main_code(size_t offset, uint32_t instruction);
+// Whether the game gets more memory than a console has (os_memory.cpp)
+bool extended_memory();
 // From nnsdk_attach (game_fixes.cpp)
 void fix_game_code();
 // With <data>/hdr: the brightest the scene's tone mapping goes, in times the game's white
