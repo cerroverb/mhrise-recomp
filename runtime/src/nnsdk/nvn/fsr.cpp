@@ -51,6 +51,12 @@ public:
         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
                              nullptr, 0, nullptr);
 
+        if (antialias(cmd, src, in)) {
+            src = aa_.view;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
+                                 nullptr, 0, nullptr);
+        }
+
         // EASU: de src (in) a mid_ (out). Las constantes, como FsrEasuCon de ffx_fsr1.h.
         // con0 va con la zona que se escala (viewport) y el resto con el tamaño de la textura, como en FsrEasuCon.
         const float iw = static_cast<float>(in.width), ih = static_cast<float>(in.height);
@@ -141,6 +147,7 @@ private:
             (!pipeline(easu_, k_fsr_easu_spv, sizeof k_fsr_easu_spv) || !pipeline(rcas_, k_fsr_rcas_spv, sizeof k_fsr_rcas_spv)))
             return fail("no se crearon sus pipelines");
         NVN_LOG("fsr: listo (EASU + RCAS, %s)\n", half ? "FP16" : "FP32");
+        if (!pipeline(fxaa_, k_fxaa_spv, sizeof k_fxaa_spv)) NVN_LOG("fxaa: its pipeline could not be made; off\n");
         return true;
     }
 
@@ -204,6 +211,32 @@ private:
         return true;
     }
 
+    // FXAA (<data>/fxaa, live) from src to aa_, which is then what gets scaled
+    bool antialias(VkCommandBuffer cmd, VkImageView src, VkExtent2D in) {
+        if (!NVN_FLAG("fxaa") || !fxaa_.pipeline) return false;
+        if (!aa_.image) {
+            if (!image(aa_, in, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+                release(aa_);
+                fxaa_ = {};
+                NVN_LOG("fxaa: its image could not be made; off\n");
+                return false;
+            }
+            aa_extent_ = in;
+            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = aa_.image;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
+                                 nullptr, 1, &b);
+        }
+        if (aa_extent_.width != in.width || aa_extent_.height != in.height) return false;  // a picture of another size
+        dispatch(cmd, fxaa_, src, aa_.view, nullptr, 0, in);
+        return true;
+    }
+
     void dispatch(VkCommandBuffer cmd, const Pass& pass, VkImageView src, VkImageView dst, const void* constants,
                   uint32_t size, VkExtent2D out) {
         if (pending_layout_) {  // la primera vez: de UNDEFINED a GENERAL
@@ -232,7 +265,7 @@ private:
         w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         w[1].pImageInfo = &store;
         push_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 2, w);
-        vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, size, constants);
+        if (size) vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, size, constants);
         vkCmdDispatch(cmd, (out.width + 15) / 16, (out.height + 15) / 16, 1);  // 64 hilos, 16x16 píxeles cada grupo
     }
 
@@ -241,9 +274,9 @@ private:
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    Pass easu_, rcas_;
-    Image mid_, out_;
-    VkExtent2D extent_{};
+    Pass easu_, rcas_, fxaa_;
+    Image mid_, out_, aa_;
+    VkExtent2D extent_{}, aa_extent_{};
 };
 
 Fsr g_fsr;
