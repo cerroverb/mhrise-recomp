@@ -1416,6 +1416,16 @@ void mod_lua::service_ui_frame() {
     if (!open) visible = false;
   }
   draw_frame();
+#ifndef __ANDROID__
+  // Scripts' own windows open over it and take the controller: the frame after, it goes above them
+  static int frames_open = 0;
+  frames_open = visible ? frames_open + 1 : 0;
+  if (frames_open == 2)
+    if (auto *win = ImGui::FindWindowByName("###MOD UI")) {
+      ImGui::BringWindowToDisplayFront(win);
+      ImGui::FocusWindow(win);
+    }
+#endif
   drawing = false;
   ImGui::Render();
   bool geometry = ImGui::GetDrawData()->TotalVtxCount > 0;
