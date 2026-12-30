@@ -136,7 +136,7 @@ bool build_swapchain(nvn::Window& w) {
     for (const VkSurfaceFormatKHR& f : formats)
         if (f.format == VK_FORMAT_R8G8B8A8_UNORM && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) format = f;
     w.hdr10 = false;
-    if (nvn::hdr::wanted()) {
+    if (nvn::hdr::wanted() && c->push_descriptor) {  // (hdr10.comp needs them)
         for (const VkSurfaceFormatKHR& f : formats)
             if (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 && f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
                 format = f, w.hdr10 = true;

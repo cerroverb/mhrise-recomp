@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <time.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -172,11 +173,10 @@ void set_view_size(bool docked) {
         return;
     }
     auto write = [&](const SizeSite& s) {
-        nnsdk::write_main_code(s.height_at, mov(s.height_register, height));
-        nnsdk::write_main_code(s.width_at, mov(s.width_register, width));
+        return nnsdk::write_main_code(s.height_at, mov(s.height_register, height)) &&
+               nnsdk::write_main_code(s.width_at, mov(s.width_register, width));
     };
-    if (docked) for (const SizeSite& s : kDockedSites) write(s);
-    else for (const SizeSite& s : kHandheldSites) write(s);
+    if (!(docked ? std::ranges::all_of(kDockedSites, write) : std::ranges::all_of(kHandheldSites, write))) return;
     g_view_aspect = static_cast<float>(width) / static_cast<float>(height);
     printf("[oe] view size: %dx%d\n", width, height);
 }
