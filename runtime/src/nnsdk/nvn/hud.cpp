@@ -365,6 +365,7 @@ private:
         const uint32_t visible = static_cast<uint32_t>(panel_shown(now) * w + 0.5f);
         if (!visible) return;
         if (panel_w_ != w || panel_h_ != h || panel_encode_ != encode) panel_dirty_ = true;
+        if (panel_white_ != fsr::white_nits()) panel_dirty_ = true;
         if (hidden_ != panel_drawn_hidden_) panel_dirty_ = true;  // lo apagaron con el fichero, desde fuera
         if (panel_dirty_) {
             // A submitted copy retains its immutable pixels until its own fence signals.
@@ -373,6 +374,7 @@ private:
             panel_w_ = w;
             panel_h_ = h;
             panel_encode_ = encode;
+            panel_white_ = fsr::white_nits();
             panel_dirty_ = false;
             panel_drawn_hidden_ = hidden_;
             draw_panel(reinterpret_cast<Rgba*>(panel_->data), encode);
@@ -690,6 +692,7 @@ private:
 
     std::shared_ptr<Buffer> panel_;
     Encode panel_encode_ = nullptr;
+    float panel_white_ = 0;
     // What the overlay's lines show, read twice a second (sample)
     int64_t sampled_at_ = 0;
     uint64_t cpu_ticks_ = 0;  // the process's user + system time, in clock ticks, at sampled_at_

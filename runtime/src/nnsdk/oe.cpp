@@ -153,6 +153,8 @@ bool sites_hold(const SizeSite (&sites)[N], int width, int height) {
     return true;
 }
 
+float g_view_aspect = 16.0f / 9.0f;
+
 void set_view_size(bool docked) {
     int width = docked ? 1920 : 1280, height = docked ? 1080 : 720;
     const int own_width = width, own_height = height;
@@ -175,6 +177,7 @@ void set_view_size(bool docked) {
     };
     if (docked) for (const SizeSite& s : kDockedSites) write(s);
     else for (const SizeSite& s : kHandheldSites) write(s);
+    g_view_aspect = static_cast<float>(width) / static_cast<float>(height);
     printf("[oe] view size: %dx%d\n", width, height);
 }
 
@@ -190,6 +193,7 @@ bool docked() {
     }();
     return on;
 }
+float view_aspect() { return g_view_aspect; }
 }  // namespace nnsdk
 
 namespace nn::oe {

@@ -5020,6 +5020,7 @@ static bool remap_matches_image(const Texture& t, const std::vector<Texture::Map
 bool Executor::cpu_texture_changed(Texture& t) {
     if (prof_timing_) fine_.tex_checks++;
     if (!t.uploaded) return true;
+    if (t.hdr_picture) return false;
     const bool watched = t.watched && watch_textures_;
     if (watched && t.watch_submit != submit_index_ && collect_texture_writes(t)) return true;
     if (watched && frame_ < t.next_full_check) return false;

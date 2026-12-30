@@ -13,6 +13,8 @@ void on_thread_start();
 // Docked mode (oe.cpp): <datos>/dock_mode when the game started. The game thinks it's on the dock (TV output, a
 // controller instead of the handheld): its own docked resolution, about twice the pixels.
 bool docked();
+// Width over height of the picture the game draws (view_* at start, oe.cpp)
+float view_aspect();
 
 // Replaces one instruction of main's code (cheats.cpp)
 bool write_main_code(size_t offset, uint32_t instruction);
