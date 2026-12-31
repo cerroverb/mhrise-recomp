@@ -1690,6 +1690,21 @@ private:
     // Barrera de NVN aplazada al final del pase abierto (nvn_barrier), y si en el pase ya se escribió storage
     // desde la última barrera (entonces no se aplaza).
     bool pending_barrier_ = false, storage_since_barrier_ = false;
+    // The game's GPU occlusion test: 15-40 draws of boxes on a 128x64 depth target, each with its own barrier behind, so
+    // each got a pass of its own: ~0.2 ms of GPU each on an Adreno 810, 5-6 ms a frame of nearly no pixels. Their pixel
+    // shaders (kVisibilityShaders) only store a constant in the box's entry of a buffer they never read: in any order the
+    // buffer ends the same. While all the open pass has is such draws, a barrier waits for the end of the pass
+    // (nvn_barrier), and the next one stays in it if nothing it reads is written in the pass, nor the other way round
+    // (joins_visibility_pass). Any other draw cuts the pass first, as before. <data>/no_merge_occlusion (live): off.
+    bool merge_visibility_ = true;
+    uint32_t pass_draws_ = 0;                 // draws (and clears inside it) of the open pass
+    bool visibility_pass_ = false;            // the open pass has only those draws (and at least one)
+    uint64_t visibility_print_ = 0;           // their shader: one of the list per pass
+    bool visibility_barrier_ = false;         // pending_barrier_ is behind one of them
+    std::vector<BufferRange> visibility_reads_, visibility_writes_;  // of the open pass, each range once
+    uint64_t prof_visibility_merged_ = 0;
+    bool visibility_ranges(const cmd::Draw& d, std::vector<BufferRange>& reads, std::vector<BufferRange>& writes) const;
+    bool joins_visibility_pass(const std::vector<BufferRange>& reads, const std::vector<BufferRange>& writes) const;
     // Barreras completas sin repetir. Una barrera completa (full_barrier: de todo a todo, escrituras a lecturas y
     // escrituras) justo detrás de otra, sin nada grabado en medio, no ordena nada más. gpu_work_: se grabó algo desde la
     // última (lo pone note_gpu_work() delante de cada comando de Vulkan que lee o escribe memoria fuera de un pase: copias,
@@ -3725,6 +3740,7 @@ void Executor::read_flags() {
     opt_.ubwc = !NVN_FLAG("no_ubwc");  // solo para las imágenes que se creen a partir de ahora
     pass_end_is_barrier_ = NVN_FLAG("tight_barriers_pass");
     merge_passes_ = NVN_FLAG("merged_passes");
+    merge_visibility_ = !NVN_FLAG("no_merge_occlusion");
     async_pipelines_ = !NVN_FLAG("no_async_pipelines") && !serial_pipelines_;
     low_table_ = !NVN_FLAG("no_low_table");
     separate_tables_ = !NVN_FLAG("no_split_tables");
@@ -5725,6 +5741,8 @@ bool Executor::ensure_render_pass(bool full_area, const cmd::SetRenderTargets* p
     for (uint32_t i = 0; i < n; ++i) rp_ranges_[i] = target_specs[i].range;
     std::copy_n(clear_aspects, n, rp_written_);
     storage_since_barrier_ = false;  // lo de antes del pase ya va ordenado por su dependencia externa
+    visibility_pass_ = visibility_barrier_ = false;
+    pass_draws_ = 0;
     if (frame_ == trace_frame_) {  // DEPURACIÓN: cargas (L/C) y guardados (s/n) de cada adjunto
         std::string a;
         for (uint32_t i = 0; i < n; i++) {
@@ -5762,6 +5780,7 @@ void Executor::end_render_pass() {
     // after this boundary separately from work on the attachments.
     if (prof_frame_ == frame_ && !prof_closed_) prof_gpu_mark("outside", "fuera de pase");
     in_render_pass_ = false;
+    visibility_pass_ = visibility_barrier_ = false;
     work_after_pass_ = false;  // lo grabado hasta aquí, ordenado con lo que venga por la dependencia externa del pase
     if (crumbs_passes_) crumb_end();
     if (pending_barrier_) {  // la barrera de NVN aplazada (nvn_barrier)
@@ -5812,6 +5831,57 @@ void Executor::barrier(bool fragments_only) {
     full_barrier(fragments_only);
 }
 
+// The pixel shaders of the game's occlusion test (MH Rise 16.0.1). Read in their SPIR-V: one store of a constant (1 and
+// 0xFFFF) at the entry the vertex shader gives, no load, no atomic, no image, no output.
+constexpr uint64_t kVisibilityShaders[] = {0xa1d3e9418dabf897ull, 0x299502e61b558d69ull};
+
+// Is this draw one of the occlusion test's? With all the memory it reads and writes. false too if any of it isn't known.
+bool Executor::visibility_ranges(const cmd::Draw& d, std::vector<BufferRange>& reads, std::vector<BufferRange>& writes) const {
+    reads.clear(), writes.clear();
+    const ProgramStage* fs = st_.stages[static_cast<int>(Stage::Fragment)];
+    if (!fs || std::find(std::begin(kVisibilityShaders), std::end(kVisibilityShaders), fs->print) == std::end(kVisibilityShaders))
+        return false;
+    if (d.indirect || d.draw_count) return false;
+    for (int s = 0; s < kStages; s++) {
+        const ProgramStage* stage = st_.stages[s];
+        if (!stage) continue;
+        const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * s;
+        for (const Resource& r : stage->shader.resources) {
+            BufferRange range{};
+            if (r.kind == Resource::StorageBuffer) {
+                if (r.cbuf_index != 0 || r.cbuf_offset < base || r.cbuf_offset >= base + 16 * kMaxStorage) return false;
+                range = st_.bindings[s].storage[(r.cbuf_offset - base) / 16];
+                if (r.is_written && stage != fs) return false;
+            } else if (r.kind == Resource::UniformBuffer) {
+                if (r.cbuf_index < kUniformBankBase || r.cbuf_index - kUniformBankBase >= kMaxUniforms) continue;  // the port's
+                range = st_.bindings[s].uniforms[r.cbuf_index - kUniformBankBase];
+            } else {
+                return false;
+            }
+            if (range.address && range.size) (r.is_written ? writes : reads).push_back(range);
+        }
+    }
+    const ProgramStage* vs = st_.stages[static_cast<int>(Stage::Vertex)];
+    for (uint32_t k = 0; vs && k < 16 && k < st_.attribs.size(); k++)
+        if ((vs->shader.input_generics & (1ull << k)) && st_.attribs[k].stream < kMaxVertexBuffers)
+            if (const BufferRange& range = st_.vertex_buffers[st_.attribs[k].stream]; range.address && range.size)
+                reads.push_back(range);
+    if (d.index_type >= 0 && d.index_address)
+        reads.push_back({d.index_address, (static_cast<uint64_t>(std::max(d.first, 0)) + std::max(d.count, 0)) << std::min(d.index_type, 2)});
+    return !writes.empty();
+}
+
+// Can it go in the open pass, with no barrier between it and the ones already there?
+bool Executor::joins_visibility_pass(const std::vector<BufferRange>& reads, const std::vector<BufferRange>& writes) const {
+    auto apart = [](const std::vector<BufferRange>& a, const std::vector<BufferRange>& b) {
+        for (const BufferRange& x : a)
+            for (const BufferRange& y : b)
+                if (x.address < y.address + y.size && y.address < x.address + x.size) return false;
+        return true;
+    };
+    return apart(reads, visibility_writes_) && apart(writes, visibility_reads_) && apart(reads, writes);
+}
+
 // Barrera de NVN. Todo lo de antes del pase abierto ya va ordenado con él por su dependencia externa: dentro del pase
 // solo importan sus propios draws. Si en el pase ya se escribieron storage buffers o imágenes desde la última barrera,
 // lo que venga puede leerlos: se corta como siempre. Si no, se aplaza al final del pase (end_render_pass); draw() lo
@@ -5826,7 +5896,10 @@ void Executor::nvn_barrier(int bits) {
         }
     }
     const bool fragments_only = skip_unordered_barriers_ && !(bits & 0x9);
-    const bool lazy = opt_.barrera_perezosa && in_render_pass_ && !targets_changed_ && !storage_since_barrier_;
+    const bool in_pass = opt_.barrera_perezosa && in_render_pass_ && !targets_changed_;
+    const bool visibility = in_pass && storage_since_barrier_ && merge_visibility_ && visibility_pass_;
+    if (visibility) visibility_barrier_ = true;  // (draw() cuts the pass at the first draw that isn't one of those)
+    const bool lazy = in_pass && (!storage_since_barrier_ || visibility);
     if (frame_ == trace_frame_) NVN_LOG("F barrera 0x%x%s\n", bits, lazy ? " aplazada" : "");
     if (!lazy) {
         // Perfil de cortes: por qué no se aplazó (si hay pase abierto). rt_dirty: el juego ya cambió de targets.
@@ -8464,7 +8537,15 @@ void Executor::draw(const cmd::Draw& in) {
     }
     prof_split(1, prof_s);
     // 2. Render pass, pipeline. Con una barrera aplazada, el pase se corta aquí si este draw la necesita.
-    if (in_render_pass_ && ((pending_barrier_ && writes_storage) || samples_target || writes_target)) {
+    static std::vector<BufferRange> vis_reads, vis_writes;  // (draw() doesn't nest)
+    const bool visibility = writes_storage && merge_visibility_ && visibility_ranges(d, vis_reads, vis_writes);
+    // The pass so far is only the occlusion test's draws, and this is another that needs no order with them (the first of
+    // the two shaders and the second write different buffers; the same entry twice by both would need it)
+    const bool joins = visibility && in_render_pass_ && visibility_pass_ && !targets_changed_ &&
+                       visibility_print_ == st_.stages[static_cast<int>(Stage::Fragment)]->print &&
+                       joins_visibility_pass(vis_reads, vis_writes);
+    if (joins && visibility_barrier_) prof_visibility_merged_++;
+    if (in_render_pass_ && ((pending_barrier_ && (writes_storage || visibility_barrier_) && !joins) || samples_target || writes_target)) {
         split_why_ = writes_target    ? "escribe como imagen un adjunto del pase"
                      : samples_target ? "muestrea un adjunto escrito en el pase"
                                       : "storage tras una barrera aplazada";
@@ -9013,6 +9094,20 @@ void Executor::draw(const cmd::Draw& in) {
                   static_cast<uint32_t>(d.base_instance));
     }
     if (writes_storage) storage_since_barrier_ = true;
+    if (visibility && (pass_draws_ == 0 || joins)) {
+        if (!visibility_pass_) visibility_reads_.clear(), visibility_writes_.clear();
+        visibility_pass_ = true;
+        visibility_print_ = st_.stages[static_cast<int>(Stage::Fragment)]->print;
+        auto add = [](std::vector<BufferRange>& to, const std::vector<BufferRange>& from) {
+            for (const BufferRange& x : from)
+                if (std::none_of(to.begin(), to.end(), [&](const BufferRange& y) { return y.address == x.address && y.size == x.size; }))
+                    to.push_back(x);
+        };
+        add(visibility_reads_, vis_reads), add(visibility_writes_, vis_writes);
+    } else {
+        visibility_pass_ = false;
+    }
+    pass_draws_++;
     note_pass_writes();
     publish_storage_writes(textures, "imagen de un draw");
     if (loading_armed_ && (loading_log_ || !loading_matches_.empty())) {
@@ -12115,6 +12210,9 @@ void Executor::profile_frame() {
             prof_barriers_deferred_ / double(period), prof_barrier_splits_ / double(period), prof_rt_kept_ / double(period));
     NVN_LOG("perfil cortes: %.1f por draws que escriben storage tras una barrera, %.1f por muestrear un adjunto del pase\n",
             prof_split_storage_ / double(period), prof_split_sample_ / double(period));
+    NVN_LOG("occlusion test (per frame): %.1f draws kept in the pass of the one before (no_merge_occlusion: %s)\n",
+            prof_visibility_merged_ / double(period), merge_visibility_ ? "off" : "on");
+    prof_visibility_merged_ = 0;
     prof_split_storage_ = prof_split_sample_ = 0;
     {  // los cortes por tamaño del pase y motivo (ver split_why_), de más a menos: mismo framebuffer + cabían juntos
         std::vector<std::pair<uint64_t, const std::string*>> top;
