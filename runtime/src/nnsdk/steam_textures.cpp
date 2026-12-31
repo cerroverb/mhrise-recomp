@@ -390,12 +390,17 @@ std::vector<Texture> find_textures(const Source& steam, const std::string& romfs
     on_all_cores(all.size(), [&](size_t i) {
         const std::string file = all[i] + ".28";
         const uint64_t hash = path_hash("natives/NSW/" + file);
-        const auto old = game.find(hash), larger = pc.find(path_hash("natives/STM/streaming/" + file));
-        if (old == game.end() || larger == pc.end() || mods.count(hash) || game.count(path_hash("natives/NSW/streaming/" + file))) return;
+        const auto old = game.find(hash);
+        auto larger = pc.end();
+        for (const std::string& path : {"natives/STM/streaming/" + file, "natives/STM/streaming/" + file + ".STM", "natives/STM/" + file,
+                                        "natives/STM/" + file + ".STM"})
+            if (larger == pc.end()) larger = pc.find(path_hash(path));
+        if (old == game.end() || larger == pc.end() || mods.count(hash)) return;
+        const int streamed = game.count(path_hash("natives/NSW/streaming/" + file)) ? 2 : 1;  // that file is one more level, twice as wide
         uint8_t was[kTexHeader], header[kTexHeader];
         Shape shape;
         if (!read_entry(old->second, was, sizeof was) || !is_texture(was) || !read_entry(larger->second, header, sizeof header) ||
-            !pc_shape(header, shape) || shape.width <= load<uint16_t>(was + 8) || shape.height <= load<uint16_t>(was + 10))
+            !pc_shape(header, shape) || shape.width <= streamed * load<uint16_t>(was + 8) || shape.height <= streamed * load<uint16_t>(was + 10))
             return;
         const Entry& e = larger->second;
         const auto pak = std::find(steam.fds.begin(), steam.fds.end(), e.fd) - steam.fds.begin();
@@ -429,7 +434,7 @@ std::string steam_folder() {
 
 // What the list depends on, to look for the textures again only when a pak changed
 std::string fingerprint(const std::vector<std::string>& folders) {
-    std::string text = "1\n";
+    std::string text = "2\n";  // changes with what find_textures looks for
     for (const std::string& folder : folders)
         for (const std::string& pak : paks_in(folder)) {
             struct stat st{};
