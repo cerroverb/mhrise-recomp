@@ -340,6 +340,25 @@ void texture_names(const Bytes& file, std::unordered_set<std::string>& names) {
     }
 }
 
+// Larger on PC without showing more: at the Switch's size and back, less than 1 of 255 steps is lost on average and no more
+// than 0.5 % of the pixels change by over 4
+constexpr uint64_t kNothingGained[] = {
+    0x0177799425bf1b3b, 0x01dfba8824b918d2, 0x0236d89df48f9c69, 0x048f7761b6c50c86, 0x06348241045cee80,
+    0x067167b3f6129de7, 0x07a3da5e42ccab5c, 0x0a7728b77332a026, 0x0c23583debc05998, 0x0d45ff10fa7f0ccf,
+    0x0d71694827220475, 0x16f202892f29f8c3, 0x17b4dbf2e239a2c0, 0x1d3213c77630fbf2, 0x28394bdbcadc90ea,
+    0x2e998a0597ac043d, 0x2ffb267b49f25945, 0x3211f32f1692decb, 0x325f36b3ab56e678, 0x3275f05999ece82e,
+    0x33c619ae42749448, 0x398ffcf103fc9978, 0x3df3ced36e09f926, 0x3ed49b51a5794c17, 0x3eea5917c2bd638e,
+    0x44baf4139e7c861b, 0x45b1ad30dad716a1, 0x4b4695f95ece61aa, 0x4ca103e27154aaf4, 0x515054784cdca48f,
+    0x5c8c2e19160ec5e5, 0x5ccb5216f947819d, 0x5e61f6ffa83daae8, 0x65dcd072c90dd941, 0x66d1a33b696f75db,
+    0x69be4d7dd3f822d5, 0x6b54d273453ccd7c, 0x6ea2dd6eb451a8ec, 0x714bdd4e127f98d9, 0x78a37163e809dc02,
+    0x79e3ed355e09fa77, 0x7a4dd582e1798fa9, 0x7fab7913c1172489, 0x80a3a6ff27b09dba, 0x8da05acdf2ef37fb,
+    0x927f00a346d34115, 0x94905a4a00bd5e69, 0x973f4d297aec741e, 0x98630cae6bd2a3fa, 0x9e442e90870ea404,
+    0xaaf97a699d5506e2, 0xae3f6b5797757014, 0xb91e32bb3ece2e2c, 0xbbf874adbd7ed67e, 0xc0c9372989b9badd,
+    0xc5b073996bf0aec4, 0xc7ddd6e39743898f, 0xc851672f7262aee8, 0xc9599dca9dfed2db, 0xca8799401453aa0c,
+    0xcb3ef87efb8328f2, 0xcbc1194eb62e9ebb, 0xd123585d8afb1fa9, 0xd204cca4bf5b623d, 0xd52faf9faf94f2f1,
+    0xd8173838d0ebed76, 0xdc64da620f364308, 0xe7e17d573bd940f7, 0xe8f6d6f193aa7412, 0xedba3a0fc7e230ef,
+    0xf5ab19ea243ac98e, 0xfd4f66baadf5498c, 0xffa6331e8980adc2};
+
 struct Texture {
     uint64_t hash;
     int64_t at, size;  // in the pak served
@@ -395,7 +414,7 @@ std::vector<Texture> find_textures(const Source& steam, const std::string& romfs
         for (const std::string& path : {"natives/STM/streaming/" + file, "natives/STM/streaming/" + file + ".STM", "natives/STM/" + file,
                                         "natives/STM/" + file + ".STM"})
             if (larger == pc.end()) larger = pc.find(path_hash(path));
-        if (old == game.end() || larger == pc.end() || mods.count(hash)) return;
+        if (old == game.end() || larger == pc.end() || mods.count(hash) || std::ranges::binary_search(kNothingGained, hash)) return;
         const int streamed = game.count(path_hash("natives/NSW/streaming/" + file)) ? 2 : 1;  // that file is one more level, twice as wide
         uint8_t was[kTexHeader], header[kTexHeader];
         Shape shape;
@@ -434,7 +453,7 @@ std::string steam_folder() {
 
 // What the list depends on, to look for the textures again only when a pak changed
 std::string fingerprint(const std::vector<std::string>& folders) {
-    std::string text = "2\n";  // changes with what find_textures looks for
+    std::string text = "3\n";  // changes with what find_textures looks for
     for (const std::string& folder : folders)
         for (const std::string& pak : paks_in(folder)) {
             struct stat st{};
