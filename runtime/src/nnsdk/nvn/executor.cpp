@@ -2001,17 +2001,19 @@ private:
         uint8_t* slot_data = nullptr;
         bool cpu_reads = false;  // destination of a GPU copy the game reads back on the CPU (copy_from_overlay)
         bool merged = false;  // hecho por merge_overlays (une rangos: que la CPU lo tire es lo que la unión puede empeorar)
-        // <datos>/watch_overlays: sus páginas vigiladas (nnsdk/watch.h); overlay_unchanged mira si alguna se escribió
-        // antes de pasar a la huella.
+        // Its pages watched (nnsdk/watch.h; <data>/no_watch_overlays turns it off): overlay_unchanged looks whether any was
+        // written before going to the print. watch_hits: checks in a row that found one written.
         bool watched = false;
+        uint8_t watch_hits = 0;
         std::vector<uint64_t> watch_keys;
     };
-    // Vigilancia de overlays (en vivo, con watch_overlays; apagada por defecto): cada overlay que se usa en un frame se
+    // Vigilancia de overlays (en vivo; no_watch_overlays la apaga): cada overlay que se usa en un frame se
     // revisaba con la huella de su rango entero (los que escriben los compute miden megas). Vigilado, sin páginas escritas
     // por la CPU desde la última revisión, sigue igual sin huella; con alguna, la huella decide como antes. Solo los de más
     // de kOverlayWatchMin (los pequeños comparten página con lo que la CPU escribe en cada frame: saltaría cada vez).
     static constexpr uint64_t kOverlayWatchMin = 64 * 1024;
-    bool watch_overlays_ = false;  // interruptor watch_overlays (read_flags)
+    static constexpr uint8_t kOverlayWatchHits = 8;  // written at this many checks in a row: no longer watched
+    bool watch_overlays_ = false;  // (read_flags)
     std::vector<std::pair<size_t, size_t>> overlay_watch_runs_;
     // kWrittenByCopy: lo llenó una copia en la GPU desde otro overlay (copy_from_overlay): tampoco está en la memoria del
     // juego. Solo para uniones y compactaciones (la devolución sigue con `written`, como antes).
@@ -3790,7 +3792,7 @@ void Executor::read_flags() {
     memo_layout_ = !NVN_FLAG("no_layout_memo");
     buffer_cache_.watch = NVN_FLAG("watch_vertices");
     buffer_cache_.front = !NVN_FLAG("no_vertex_front");
-    watch_overlays_ = NVN_FLAG("watch_overlays");
+    watch_overlays_ = !NVN_FLAG("no_watch_overlays");
     overlay_front_on_ = !NVN_FLAG("no_overlay_front");
     buffer_cache_.fast_scan = !NVN_FLAG("no_fast_index_scan");
     memo_pipeline_ = !NVN_FLAG("no_pipeline_memo");
@@ -9247,9 +9249,13 @@ bool Executor::overlay_unchanged(uint64_t address, Overlay& o) {
         nnsdk::watch::collect(address, o.size, o.watch_keys, &overlay_watch_runs_);
         if (overlay_watch_runs_.empty()) {
             if (prof_timing_) fine_.ov_watched++;
+            o.watch_hits = 0;
             return true;
         }
-    } else if (watch_overlays_ && o.size > kOverlayWatchMin && nnsdk::watch::watchable(address, o.size)) {
+        // Written at every check (something the CPU rewrites shares its pages): each time costs the faults and the print
+        // as well, so its pages are let go and it's back to the print alone.
+        if (++o.watch_hits >= kOverlayWatchHits) o.watched = false;
+    } else if (watch_overlays_ && o.size > kOverlayWatchMin && o.watch_hits < kOverlayWatchHits && nnsdk::watch::watchable(address, o.size)) {
         // Antes de la huella: lo que la CPU escriba desde aquí salta; lo de antes lo ve la huella de abajo.
         o.watch_keys.clear();
         nnsdk::watch::collect(address, o.size, o.watch_keys, nullptr);
