@@ -1,6 +1,6 @@
 #pragma once
-// The fingerprints of textures and meshes (did the CPU rewrite them?) on a thread of its own. A submit checks nearly the
-// same memory as the same submit of the last frame, in the same order, so the thread goes through that list from the start
+// The fingerprints of textures and meshes (did the CPU rewrite them?) on two threads of their own. A submit checks nearly the
+// same memory as the same submit of the last frame, in the same order, so the threads go through that list from the start
 // of the submit, and NvnSubmit takes the results as it gets to them. What isn't done yet it does itself. The list is a
 // frame old, so the game may have freed some of it: a read that faults is given up (watch::try_read).
 
@@ -31,7 +31,7 @@ public:
         if (submit_ >= kSubmits) return;
         if (!started_) {
             started_ = true;
-            std::thread([this] { loop(); }).detach();  // lives as long as the process
+            for (int k = 0; k < kThreads; k++) std::thread([this] { loop(); }).detach();  // live as long as the process
         }
         jobs_.swap(lists_[submit_]);
         lists_[submit_].clear();
@@ -49,7 +49,7 @@ public:
             next_ = 0;
             open_ = true;
         }
-        work_.notify_one();
+        work_.notify_all();
     }
 
     void stop() {
@@ -61,11 +61,22 @@ public:
     }
 
     uint64_t print(const uint8_t* data, size_t size, Print how) {
+        expect(data, size, how);
+        return take(data, size, how);
+    }
+
+    // What the same submit of the next frame will ask for.
+    void expect(const uint8_t* data, size_t size, Print how) {
+        if (active_) lists_[submit_].push_back({data, size, how});
+    }
+
+    // Like print(), for a check that the next frame doesn't repeat.
+    uint64_t take(const uint8_t* data, size_t size, Print how) {
         if (!active_) return how(data, size);
-        lists_[submit_].push_back({data, size, how});
         if (Job* job = find(data, size, how)) {
-            uint8_t state = kWaiting;
-            if (!__atomic_compare_exchange_n(&job->state, &state, kTaken, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+            uint8_t state = __atomic_load_n(&job->state, __ATOMIC_ACQUIRE);  // done, mostly: no exclusive access for that
+            if (state != kWaiting ||
+                !__atomic_compare_exchange_n(&job->state, &state, kTaken, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
                 while (state == kRunning) state = __atomic_load_n(&job->state, __ATOMIC_ACQUIRE);
                 if (state == kDone && !was_written(data, size)) return job->print;
             }
@@ -98,6 +109,7 @@ private:
     };
     static constexpr size_t kSubmits = 16;  // of a frame; the ones past it do their own
     static constexpr int kPageBits = 16;
+    static constexpr int kThreads = 2;  // one alone was behind NvnSubmit in the village
 
     size_t slot_of(const uint8_t* data, size_t size) const {
         return ((reinterpret_cast<uint64_t>(data) ^ size << 40) * 0x9E3779B97F4A7C15ULL >> 32) & (index_.size() - 1);
@@ -116,33 +128,39 @@ private:
             if (__atomic_load_n(&written_[page / 64 % written_.size()], __ATOMIC_ACQUIRE) & uint64_t{1} << (page % 64)) return true;
         return false;
     }
-    void run_jobs() {
-        while (__atomic_load_n(&open_, __ATOMIC_RELAXED) && next_ < jobs_.size()) {
-            Job& job = jobs_[next_++];
+    void run_jobs(Job*& running) {
+        while (__atomic_load_n(&open_, __ATOMIC_RELAXED)) {
+            const size_t k = __atomic_fetch_add(&next_, 1, __ATOMIC_RELAXED);
+            if (k >= jobs_.size()) return;
+            Job& job = jobs_[k];
             uint8_t state = kWaiting;
             if (!__atomic_compare_exchange_n(&job.state, &state, kRunning, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) continue;
-            running_ = &job;
+            running = &job;
             job.print = job.how(job.data, job.size);
             __atomic_store_n(&job.state, kDone, __ATOMIC_RELEASE);
         }
     }
     void loop() {
         pthread_setname_np(pthread_self(), "HashAhead");
+        struct Reader {
+            HashAhead* list;
+            Job* running;  // for a read that faults
+        } reader{this, nullptr};
         std::unique_lock lock(mutex_);
         for (;;) {
-            work_.wait(lock, [this] { return open_ && next_ < jobs_.size(); });
-            busy_ = true;
+            work_.wait(lock, [this] { return open_ && __atomic_load_n(&next_, __ATOMIC_RELAXED) < jobs_.size(); });
+            busy_++;
             lock.unlock();
-            while (!nnsdk::watch::try_read([](void* self) { static_cast<HashAhead*>(self)->run_jobs(); }, this))
-                __atomic_store_n(&running_->state, kTaken, __ATOMIC_RELEASE);  // unmapped: left to whoever asks for it
+            while (!nnsdk::watch::try_read([](void* r) { static_cast<Reader*>(r)->list->run_jobs(static_cast<Reader*>(r)->running); }, &reader))
+                __atomic_store_n(&reader.running->state, kTaken, __ATOMIC_RELEASE);  // unmapped: left to whoever asks for it
             lock.lock();
-            busy_ = false;
+            busy_--;
             done_.notify_all();
         }
     }
 
     std::array<std::vector<Job>, kSubmits> lists_;  // what each submit of the last frame checked
-    std::vector<Job> jobs_;                         // the list the thread is on
+    std::vector<Job> jobs_;                         // the list the threads are on
     std::vector<uint32_t> index_ = std::vector<uint32_t>(1024);
     std::array<uint64_t, 1024> written_{};
     uint64_t frame_ = 0;
@@ -152,8 +170,8 @@ private:
     std::mutex mutex_;
     std::condition_variable work_, done_;
     size_t next_ = 0;
-    Job* running_ = nullptr;  // the thread's job, for a read that faults
-    bool open_ = false, busy_ = false;
+    int busy_ = 0;
+    bool open_ = false;
 };
 
 }  // namespace nvn

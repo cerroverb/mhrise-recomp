@@ -160,7 +160,7 @@ target_compile_definitions(nnsdk PRIVATE MHRISE_FFMPEG=1)
 target_link_libraries(nnsdk PRIVATE PkgConfig::SDL3 PkgConfig::FFMPEG PkgConfig::ZSTD z dl)
 endif()
 # Su libc++ estática no se exporta: el juego debe usar una sola copia de libc++abi (la del loader).
-target_link_options(nnsdk PRIVATE -Wl,--exclude-libs,ALL)
+target_link_options(nnsdk PRIVATE -Wl,--exclude-libs,ALL -Wl,-Bsymbolic-functions)
 endif()
 
 # Núcleo del loader: carga main, lo reloca contra libnnsdk/bionic/stubs y lo arranca.

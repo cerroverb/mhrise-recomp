@@ -714,6 +714,8 @@ uint64_t full_hash(const uint8_t* p, size_t size, std::vector<uint64_t>* chunks 
     return h ^ (h >> 33);
 }
 
+uint64_t all_bytes_hash(const uint8_t* p, size_t size) { return full_hash(p, size); }
+
 // Layer-major subresource order, shared by upload and the full-content checks.
 uint32_t upload_levels(const Texture& t) {
     return std::min<uint32_t>(static_cast<uint32_t>(t.layout.levels.size()), static_cast<uint32_t>(std::max(t.desc.levels, 1)));
@@ -918,7 +920,7 @@ private:
         size_t operator()(const std::pair<uint64_t, uint64_t>& k) const { return k.first * 31 ^ k.second; }
     };
     std::unordered_map<std::pair<uint64_t, uint64_t>, Entry, KeyHash> entries_;
-    // Frente de entries_: una tabla directa pequeña (cabe en la L2) con la entrada de las últimas claves. Cada stream entero de
+    // Frente de entries_: una tabla directa pequeña (256 KB) con la entrada de las últimas claves. Cada stream entero de
     // un multi-draw se busca varias veces por frame (sombras, pre-pase, color), y cada búsqueda en el unordered_map era una
     // división por el número de cubetas y dos o tres fallos de caché (cubeta, nodo anterior, nodo). Las entradas de
     // entries_ no se mueven mientras no se borren (solo clear(), que cambia front_epoch_). front = false
@@ -927,12 +929,12 @@ private:
         uint64_t address = 0, key = 0, epoch = 0;
         Entry* entry = nullptr;
     };
-    static constexpr size_t kFront = 2048;
+    static constexpr size_t kFront = 8192;
     std::vector<Front> front_ = std::vector<Front>(kFront);
     uint64_t front_epoch_ = 1;
     Entry& entry(uint64_t address, uint64_t key) {
         if (!front) return entries_[{address, key}];
-        Front& f = front_[static_cast<size_t>(((address ^ key * 0x9E3779B97F4A7C15ULL) * 0xff51afd7ed558ccdULL) >> 53) & (kFront - 1)];
+        Front& f = front_[static_cast<size_t>(((address ^ key * 0x9E3779B97F4A7C15ULL) * 0xff51afd7ed558ccdULL) >> 51) & (kFront - 1)];
         if (f.epoch == front_epoch_ && f.address == address && f.key == key) return *f.entry;
         Entry& e = entries_[{address, key}];
         f = {address, key, front_epoch_, &e};
@@ -1224,6 +1226,21 @@ private:
     // ¿Hay que volver a subir una textura que sube la CPU, antes de enlazarla? Vigilada, las páginas escritas desde la
     // última revisión (una vez por envío); si no, la huella muestreada (una vez por frame).
     bool cpu_texture_changed(Texture& t);
+    void expect_full_check(Texture& t);
+    // Runs check(memory, size, level index) for the levels that come from game memory, until one returns true.
+    template <typename Check>
+    bool any_guest_level(Texture& t, Check check) {
+        const uint32_t levels = upload_levels(t);
+        for (uint32_t layer = 0; layer < upload_layers(t); ++layer) {
+            for (uint32_t level = 0; level < levels; ++level) {
+                const size_t index = size_t{layer} * levels + level;
+                if (t.owns_level(index)) continue;
+                const LevelLayout& lv = t.layout.levels[level];
+                if (check(t.storage + size_t{layer} * t.layout.layer_size + lv.offset, lv.size, index)) return true;
+            }
+        }
+        return false;
+    }
     // Compare written pages' subresources to their last recorded upload.
     bool collect_texture_writes(Texture& t);
     bool watch_textures_ = true;  // interruptor no_texture_watch (read_flags): las de antes, por la huella muestreada
@@ -2203,16 +2220,15 @@ private:
     bool index_window(uint64_t address, uint64_t* base, uint64_t* size);
     // El memory pool que contiene address: [start, start + size). Cada multi-draw lo buscaba dos veces recorriendo
     // g_memory_pools entero (con su mutex; MH Rise reparte sus mallas en decenas de pools de 4 MB, y casi todos sus draws
-    // son multi-draw). Los últimos encontrados se recuerdan mientras no se cree ni se destruya ningún pool
+    // son multi-draw). Los encontrados se recuerdan, por dirección, mientras no se cree ni se destruya ningún pool
     // (Objects::generation). <datos>/no_pool_memo (en vivo): se recorre siempre, como antes.
     bool pool_range(uint64_t address, uint64_t* start, uint64_t* size);
     struct PoolMemo {
         uint64_t start = 0, size = 0;
     };
-    static constexpr int kPoolMemo = 8;
+    static constexpr int kPoolMemo = 256;  // by address, in steps of 4 MB
     PoolMemo pool_memo_[kPoolMemo];
     uint64_t pool_memo_generation_ = ~0ull;
-    int pool_memo_next_ = 0;
     void reap_mirrors();
     // Cuántos overlays tocan cada bloque de 64 KB (por hash: una colisión solo hace mirar el mapa). Casi todas las
     // búsquedas fallan, y así se descartan sin recorrer el mapa. Todo cambio de overlays_ pasa por aquí.
@@ -5019,12 +5035,23 @@ static bool remap_matches_image(const Texture& t, const std::vector<Texture::Map
     return true;
 }
 
+void Executor::expect_full_check(Texture& t) {
+    any_guest_level(t, [&](const uint8_t* src, size_t size, size_t) {
+        hash_ahead_.expect(src, size, all_bytes_hash);
+        return false;
+    });
+}
+
 bool Executor::cpu_texture_changed(Texture& t) {
     if (prof_timing_) fine_.tex_checks++;
     if (!t.uploaded) return true;
     if (t.hdr_picture) return false;
     const bool watched = t.watched && watch_textures_;
     if (watched && t.watch_submit != submit_index_ && collect_texture_writes(t)) return true;
+    if (frame_ + 1 == t.next_full_check && t.expected_full_check != t.next_full_check) {
+        t.expected_full_check = t.next_full_check;
+        expect_full_check(t);
+    }
     if (watched && frame_ < t.next_full_check) return false;
     if (t.checked_frame == frame_) return false;
     // <datos>/print_every_2 (en vivo, apagado por defecto): una textura revisada en el frame anterior no se vuelve a mirar en
@@ -5035,20 +5062,13 @@ bool Executor::cpu_texture_changed(Texture& t) {
     t.checked_frame = frame_;
     if (frame_ <= t.full_check_until || frame_ >= t.next_full_check) {
         t.next_full_check = frame_ + 120;
-        const uint32_t levels = upload_levels(t);
-        for (uint32_t layer = 0; layer < upload_layers(t); ++layer) {
-            for (uint32_t level = 0; level < levels; ++level) {
-                if (t.owns_level(size_t{layer} * levels + level)) continue;
-                const LevelLayout& lv = t.layout.levels[level];
-                const uint8_t* src = t.storage + size_t{layer} * t.layout.layer_size + lv.offset;
-                prof_full_hash_bytes_ += lv.size;
-                if (full_hash(src, lv.size) != t.level_full_hash[size_t{layer} * levels + level]) {
-                    ++prof_audit_changes_;
-                    return true;
-                }
-            }
-        }
-        return false;
+        const bool changed = any_guest_level(t, [&](const uint8_t* src, size_t size, size_t index) {
+            prof_full_hash_bytes_ += size;
+            return hash_ahead_.take(src, size, all_bytes_hash) != t.level_full_hash[index];
+        });
+        if (changed) ++prof_audit_changes_;
+        else if (frame_ < t.full_check_until) expect_full_check(t);
+        return changed;
     }
     if (!prof_timing_) return hash_ahead_.print(t.storage, t.layout.total_size(), content_hash) != t.content_hash;
     const auto t0 = std::chrono::steady_clock::now();
@@ -9451,14 +9471,13 @@ void Executor::preload_mirrors() {
 bool Executor::pool_range(uint64_t address, uint64_t* start, uint64_t* size) {
     const bool memo = !NVN_FLAG("no_pool_memo");
     const uint64_t generation = g_memory_pools.generation();  // antes de recorrer: lo que cambie durante, invalida el memo
-    if (memo && generation == pool_memo_generation_)
-        for (const PoolMemo& m : pool_memo_)
-            if (m.size && address >= m.start && address < m.start + m.size) {
-                if (prof_timing_) fine_.pool_memo++;
-                *start = m.start;
-                *size = m.size;
-                return true;
-            }
+    PoolMemo& m = pool_memo_[(address >> 22) % kPoolMemo];
+    if (memo && generation == pool_memo_generation_ && m.size && address >= m.start && address < m.start + m.size) {
+        if (prof_timing_) fine_.pool_memo++;
+        *start = m.start;
+        *size = m.size;
+        return true;
+    }
     if (prof_timing_) fine_.pool_scans++;
     bool found = false;
     g_memory_pools.find_if([&](const void*, const MemoryPool& pool) {
@@ -9472,12 +9491,10 @@ bool Executor::pool_range(uint64_t address, uint64_t* start, uint64_t* size) {
     });
     if (!found || !memo) return found;
     if (generation != pool_memo_generation_) {
-        for (PoolMemo& m : pool_memo_) m = {};
+        for (PoolMemo& old : pool_memo_) old = {};
         pool_memo_generation_ = generation;
-        pool_memo_next_ = 0;
     }
-    pool_memo_[pool_memo_next_] = {*start, *size};
-    pool_memo_next_ = (pool_memo_next_ + 1) % kPoolMemo;
+    m = {*start, *size};
     return true;
 }
 
