@@ -30,24 +30,32 @@ void fix_trail_fade() {
         printf("[game fix] effect trail fade\n");
 }
 
-// How much of the way to its target the camera goes in one frame. share: at 30 fps. exponent: 2 / 60 Hz frames passed
-float camera_step(float share, float exponent) { return share >= 1 ? 1 : 1 - powf(1 - share, 1 / exponent); }
+// Camera damping: the Switch version raises the share of the way per frame to a power of the 60 Hz frames passed, right at
+// 30 fps only. The PC version (16.0.2) multiplies by the frames
+float follow_player(float share, float exponent) { return share * fminf(2 / exponent, 2); }  // exponent: 2 / frames
+float follow_fixed(float share, float exponent) { return share * 2 * exponent; }             // exponent: frames / 2
 
-// snow.camera.CameraDamping.CalcDampingForEachAxis takes share^exponent, right at 30 fps only: at 120 the camera stayed
-// behind for seconds after a long sword's slash
-void fix_camera_follow() {
-    constexpr size_t kPowf = 0x7d428a0, kCalls[] = {0x65438a8, 0x65438b8, 0x65438c8};
-    constexpr size_t kPadding = 0x7d46bc0;  // zeros between the end of the code and the end of its page
-    const uint64_t function = reinterpret_cast<uint64_t>(&camera_step);
-    const uint32_t jump[] = {0x58000051, 0xD61F0220,  // ldr x17, function; br x17
-                             static_cast<uint32_t>(function), static_cast<uint32_t>(function >> 32)};
-    for (size_t call : kCalls)
-        if (!holds(call, bl(call, kPowf))) return;
+template <size_t N>
+bool replace_powf(const size_t (&calls)[N], size_t padding, float (*function)(float, float)) {
+    constexpr size_t kPowf = 0x7d428a0;
+    const uint64_t address = reinterpret_cast<uint64_t>(function);
+    const uint32_t jump[] = {0x58000051, 0xD61F0220,  // ldr x17, address; br x17
+                             static_cast<uint32_t>(address), static_cast<uint32_t>(address >> 32)};
+    for (size_t call : calls)
+        if (!holds(call, bl(call, kPowf))) return false;
     for (size_t k = 0; k < std::size(jump); k++)
-        if (!holds(kPadding + 4 * k, 0) || !nnsdk::write_main_code(kPadding + 4 * k, jump[k])) return;
-    for (size_t call : kCalls)
-        if (!nnsdk::write_main_code(call, bl(call, kPadding))) return;
-    printf("[game fix] camera follow\n");
+        if (!holds(padding + 4 * k, 0) || !nnsdk::write_main_code(padding + 4 * k, jump[k])) return false;
+    for (size_t call : calls)
+        if (!nnsdk::write_main_code(call, bl(call, padding))) return false;
+    return true;
+}
+
+void fix_camera_follow() {
+    constexpr size_t kPadding = 0x7d46bc0;  // zeros between the end of the code and the end of its page
+    constexpr size_t kCalcDampingForEachAxis[] = {0x65438a8, 0x65438b8, 0x65438c8};
+    constexpr size_t kDampingVec3[] = {0x6809958, 0x6809a04};  // inlined in FixedCamera.CalcFixedCamera_Const.Update
+    if (replace_powf(kCalcDampingForEachAxis, kPadding, follow_player)) printf("[game fix] camera follow\n");
+    if (replace_powf(kDampingVec3, kPadding + 16, follow_fixed)) printf("[game fix] fixed camera follow\n");
 }
 
 // The game keeps at most 2 GB for textures. A cutscene with pc_textures needs more and crashes without it (main+0x77116b0)
