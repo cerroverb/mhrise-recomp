@@ -1275,8 +1275,10 @@ private:
     struct FeedbackCopy {
         Texture texture;
         uint64_t version = 0;
+        uint64_t pass = 0;  // the render pass that began with this content
     };
     std::unordered_map<Texture*, FeedbackCopy> feedback_copies_;
+    uint64_t pass_serial_ = 0;
     // Muestreo: subir la textura si cambió (lo del bucle de texturas del draw), su vista con el tipo que declara el shader
     // y la de reserva de ese tipo (un 2D enlazado a un cubo o a una 3D es indefinido).
     bool prepare_shader_view(Texture& t, const TextureViewDesc& v, ViewUse use);
@@ -5675,6 +5677,9 @@ bool Executor::ensure_render_pass(bool full_area, const cmd::SetRenderTargets* p
             }
     prof_render_passes_++;
     in_render_pass_ = true;
+    pass_serial_++;
+    for (auto& [source, copy] : feedback_copies_)
+        if (!load_clear && copy.version == source->content_version) copy.pass = pass_serial_;
     rp_ = rp;
     rp_extent_ = {width, height};
     rp_area_ = area;
@@ -6586,6 +6591,8 @@ Texture* Executor::snapshot_texture(Texture& source) {
     FeedbackCopy& copy = feedback_copies_[&source];
     Texture& dst = copy.texture;
     if (dst.image && copy.version == source.content_version) return &dst;
+    // Without a barrier the game does not expect this pass's own draws in it, and a copy per draw splits the pass each time
+    if (dst.image && in_render_pass_ && !targets_changed_ && !pending_barrier_ && copy.pass == pass_serial_) return &dst;
     flush_clears(&source); // the snapshot copies every mip and layer
     end_render_pass();
     targets_changed_ = true;
