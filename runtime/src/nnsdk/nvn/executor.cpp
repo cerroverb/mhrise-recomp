@@ -8736,7 +8736,7 @@ void Executor::draw(const cmd::Draw& in) {
             if (templates_ && update_with_template(l, set, writes)) {
                 if (prof_timing_) fine_.set_templates++;
             } else {
-                vkUpdateDescriptorSets(context.device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+                record_thread::update_descriptor_sets(cmd_, context.device, static_cast<uint32_t>(writes.size()), writes.data());
             }
             if (prof_timing_) {
                 fine_.set_update_ns += ns_since(update_t0);

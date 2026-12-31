@@ -17,10 +17,15 @@ namespace nvn::record_thread {
 namespace {
 
 constexpr uint64_t kRing = 8u << 20;
+constexpr uint64_t kPublishEvery = 2048;  // each publication takes a cache line back from VkRecord
+constexpr size_t kLine = 128;
 uint8_t* g_ring = nullptr;
-uint64_t g_reserved = 0;                           // VkRecord may read up to g_written; this is where the next call goes
-std::atomic<uint64_t> g_written{0}, g_read{0};
-std::atomic<VkCommandBuffer> g_active{VK_NULL_HANDLE};
+// NvnSubmit's: where the next call goes, and the g_read it last saw
+alignas(kLine) uint64_t g_reserved = 0;
+uint64_t g_known_read = 0;
+alignas(kLine) std::atomic<uint64_t> g_written{0};  // VkRecord may read up to here
+alignas(kLine) std::atomic<uint64_t> g_read{0};
+alignas(kLine) std::atomic<VkCommandBuffer> g_active{VK_NULL_HANDLE};
 
 struct Header {
     void (*run)(void*);
@@ -30,7 +35,9 @@ struct Header {
 constexpr uint64_t round16(uint64_t n) { return (n + 15) & ~uint64_t{15}; }
 
 void wait_read(uint64_t at_least) {
-    for (uint64_t r = g_read.load(std::memory_order_acquire); r < at_least; r = g_read.load(std::memory_order_acquire)) g_read.wait(r);
+    if (g_known_read >= at_least) return;
+    g_written.store(g_reserved, std::memory_order_release);
+    while ((g_known_read = g_read.load(std::memory_order_acquire)) < at_least) g_read.wait(g_known_read);
 }
 // Until the ring has room up to this position
 void wait_room(uint64_t end) {
@@ -51,7 +58,9 @@ void* reserve(void (*run)(void*), uint64_t payload) {
     return header + 1;
 }
 
-void publish() { g_written.store(g_reserved, std::memory_order_release); }
+void publish() {
+    if (g_reserved - g_written.load(std::memory_order_relaxed) >= kPublishEvery) g_written.store(g_reserved, std::memory_order_release);
+}
 
 // The core sleeps (WFE) until g_written is no longer `seen`, or up to about 0.1 ms (the kernel's event stream)
 void sleep_until_written(uint64_t seen) {
@@ -465,7 +474,47 @@ VKAPI_ATTR void VKAPI_CALL begin_render_pass(VkCommandBuffer cmd, const VkRender
     publish();
 }
 
+struct DescriptorWrite {
+    VkDescriptorSet set;
+    uint32_t binding;
+    VkDescriptorType type;
+    bool is_image;
+    union {
+        VkDescriptorImageInfo image;
+        VkDescriptorBufferInfo buffer;
+    };
+};
+constexpr uint32_t kMaxWrites = 64;
+
 }  // namespace
+
+void update_descriptor_sets(VkCommandBuffer cmd, VkDevice device, uint32_t count, const VkWriteDescriptorSet* writes) {
+    if (!queued(cmd) || count > kMaxWrites) return vkUpdateDescriptorSets(device, count, writes, 0, nullptr);
+    struct Call {
+        VkDevice device;
+        uint32_t count;
+    };
+    auto p = reserve_call<Call>(
+        [](void* v) {
+            const auto& c = *static_cast<Call*>(v);
+            const auto* from = reinterpret_cast<const DescriptorWrite*>(static_cast<uint8_t*>(v) + round16(sizeof(Call)));
+            VkWriteDescriptorSet to[kMaxWrites];
+            for (uint32_t k = 0; k < c.count; k++)
+                to[k] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, from[k].set, from[k].binding, 0, 1, from[k].type,
+                         from[k].is_image ? &from[k].image : nullptr, from[k].is_image ? nullptr : &from[k].buffer, nullptr};
+            vkUpdateDescriptorSets(c.device, c.count, to, 0, nullptr);
+        },
+        bytes<DescriptorWrite>(count));
+    *p.call = {device, count};
+    auto* to = reinterpret_cast<DescriptorWrite*>(p.tail);
+    for (uint32_t k = 0; k < count; k++) {
+        const VkWriteDescriptorSet& w = writes[k];
+        to[k].set = w.dstSet, to[k].binding = w.dstBinding, to[k].type = w.descriptorType, to[k].is_image = w.pImageInfo;
+        if (w.pImageInfo) to[k].image = *w.pImageInfo;
+        else to[k].buffer = *w.pBufferInfo;
+    }
+    publish();
+}
 
 void install() {
     static std::once_flag started;

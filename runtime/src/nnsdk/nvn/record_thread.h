@@ -15,4 +15,7 @@ PFN_vkCmdDrawIndirectCountKHR draw_indirect_count(PFN_vkCmdDrawIndirectCountKHR 
 void begin(VkCommandBuffer cmd);
 void end();
 
+// Descriptor sets that only cmd uses, written before the calls that come next on it
+void update_descriptor_sets(VkCommandBuffer cmd, VkDevice device, uint32_t count, const VkWriteDescriptorSet* writes);
+
 }  // namespace nvn::record_thread
