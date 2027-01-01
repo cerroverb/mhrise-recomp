@@ -40,6 +40,9 @@ bool isa(Tdb &t, uint32_t id, uint32_t expected) {
       return true;
   return false;
 }
+bool is_interface(const Tdb &t, uint32_t id) {
+  return read<uint32_t>(t.types, 72ull * id + 16) & 0x20;  // TypeAttributes.Interface
+}
 uint32_t actual_type(Tdb &t, uintptr_t obj) {
   auto info = *reinterpret_cast<const uintptr_t *>(obj);
   if (!info)
@@ -312,7 +315,8 @@ void read_box(lua_State *L, ReadFrame &f, uintptr_t value, uint32_t expected) {
     return;
   }
   auto actual = actual_type(f.db, value);
-  if (!isa(f.db, actual, expected))
+  // (the class behind an interface isn't among its parents)
+  if (!is_interface(f.db, expected) && !isa(f.db, actual, expected))
     throw std::runtime_error("Incorrect managed return type");
   auto kind = value_kind(f.db, actual);
   if (kind == ValueKind::String) {
@@ -418,7 +422,8 @@ size_t callable_signature(Tdb &d, uint32_t method) {
   auto type = owner(d, method);
   auto declared = d.full_name(type);
   bool game = declared.starts_with("snow.") || declared.starts_with("via.");
-  bool collection = declared == "System.Array" ||
+  bool collection = declared == "System.Array" || declared.ends_with("[]") ||
+                    declared.starts_with("System.Array.") ||
                     declared.starts_with("System.Collections.Generic.") ||
                     declared.starts_with("System.Collections.ObjectModel.ReadOnlyCollection`1<");
   bool activator = declared == "System.Activator" &&
