@@ -46,24 +46,23 @@ public:
         const bool hdr10 = format == kHdr10Format;
         if (failed_ || !src || (!hdr10 && (format != VK_FORMAT_R8G8B8A8_UNORM || NVN_FLAG("no_fsr")))) return false;
         if (!setup()) return false;
-        const bool draws = hdr10 && (final_pass || draws_hdr10(frame));
-        if (!draws && !images(out, format)) return false;
+        const bool draws = hdr10 ? final_pass || draws_hdr10(frame) : frame && rcas_draw_.pipeline && !NVN_FLAG("no_fsr_draw");
+        const bool scales = !hdr10;
+        if ((!draws || scales) && !images(out, format)) return false;
 
         // Lo de antes en la cola (el frame del juego, el FSR del frame anterior que leía estas imágenes) antes que esto.
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
         mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                             draws ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
-                             nullptr, 0, nullptr);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, kPipelineStages, 0, 1, &mb, 0, nullptr, 0, nullptr);
 
         if (hdr10) {
             float constants[11] = {float(viewport.width) / in.width / out.width,
-                                        float(viewport.height) / in.height / out.height, white_nits(), 0,
-                                        float(at.x), float(at.y)};
+                                   float(viewport.height) / in.height / out.height, white_nits(), 0,
+                                   float(at.x), float(at.y)};
             if (draws) {
                 if (final_pass) memcpy(constants + 8, final_pass, sizeof *final_pass);
-                draw(cmd, final_pass ? hdr10_final_ : hdr10_draw_, src, frame, constants, sizeof constants, {at, out});
+                draw(cmd, final_pass ? hdr10_final_ : hdr10_draw_, format, src, frame, constants, sizeof constants, {at, out});
                 return true;
             }
             dispatch(cmd, hdr10_, src, out_.view, constants, sizeof constants, out);
@@ -72,8 +71,7 @@ public:
         }
         if (antialias(cmd, src, in)) {
             src = aa_.view;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
-                                 nullptr, 0, nullptr);
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, kPipelineStages, 0, 1, &mb, 0, nullptr, 0, nullptr);
         }
 
         // EASU: de src (in) a mid_ (out). Las constantes, como FsrEasuCon de ffx_fsr1.h.
@@ -85,16 +83,22 @@ public:
                                    as_uint(1.0f / iw), as_uint(1.0f / ih), as_uint(1.0f / iw), as_uint(-1.0f / ih),
                                    as_uint(-1.0f / iw), as_uint(2.0f / ih), as_uint(1.0f / iw), as_uint(2.0f / ih),
                                    as_uint(0.0f), as_uint(4.0f / ih), 0, 0};
-        dispatch(cmd, easu_, src, mid_.view, easu, sizeof easu, out);
+        if (scales) {
+            dispatch(cmd, easu_, src, mid_.view, easu, sizeof easu, out);
+            src = mid_.view;
+        }
         VkMemoryBarrier rw{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         rw.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         rw.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &rw, 0,
-                             nullptr, 0, nullptr);
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, kPipelineStages, 0, 1, &rw, 0, nullptr, 0, nullptr);
 
-        // RCAS: de mid_ a out_, con la nitidez en "stops" (0 = la máxima; 0,25 un poco menos, sin halos).
-        const uint32_t rcas[4] = {as_uint(std::exp2(-0.25f)), 0, 0, 0};
-        dispatch(cmd, rcas_, mid_.view, out_.view, rcas, sizeof rcas, out);
+        // RCAS: a la pantalla o a out_, con la nitidez en "stops" (0 = la máxima; 0,25 un poco menos, sin halos).
+        const uint32_t rcas[6] = {as_uint(std::exp2(-0.25f)), 0, 0, 0, static_cast<uint32_t>(at.x), static_cast<uint32_t>(at.y)};
+        if (draws) {
+            draw(cmd, rcas_draw_, format, src, frame, rcas, sizeof rcas, {at, out});
+            return true;
+        }
+        dispatch(cmd, rcas_, src, out_.view, rcas, sizeof rcas, out);
         copy_out(cmd, dst, out, at);
         return true;
     }
@@ -176,6 +180,8 @@ private:
         if (hdr::wanted() && !(draw_pipeline(hdr10_final_, k_hdr10_final_spv, sizeof k_hdr10_final_spv, kHdr10Format) &&
                                draw_pipeline(hdr10_draw_, k_hdr10_draw_spv, sizeof k_hdr10_draw_spv, kHdr10Format)))
             NVN_LOG("hdr10: no pipeline to draw with; computed and copied\n");
+        if (!hdr::wanted() && !draw_pipeline(rcas_draw_, k_fsr_rcas_draw_spv, sizeof k_fsr_rcas_draw_spv, VK_FORMAT_R8G8B8A8_UNORM))
+            NVN_LOG("fsr: no pipeline to draw with; computed and copied\n");
         if (!pipeline(fxaa_, k_fxaa_spv, sizeof k_fxaa_spv)) NVN_LOG("fxaa: its pipeline could not be made; off\n");
         return true;
     }
@@ -354,10 +360,10 @@ private:
         vkCmdDispatch(cmd, (out.width + 15) / 16, (out.height + 15) / 16, 1);  // 64 hilos, 16x16 píxeles cada grupo
     }
 
-    void draw(VkCommandBuffer cmd, const Pass& pass, VkImageView src, VkFramebuffer frame, const void* constants,
+    void draw(VkCommandBuffer cmd, const Pass& pass, VkFormat format, VkImageView src, VkFramebuffer frame, const void* constants,
               uint32_t size, VkRect2D area) {
         VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        begin.renderPass = present_pass(kHdr10Format, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+        begin.renderPass = present_pass(format, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
         begin.framebuffer = frame;
         begin.renderArea = area;
         vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
@@ -378,12 +384,14 @@ private:
     }
 
     static constexpr VkShaderStageFlags kStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    static constexpr VkPipelineStageFlags kPipelineStages =
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     bool failed_ = false, pending_layout_ = false;
     PFN_vkCmdPushDescriptorSetKHR push_ = nullptr;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    Pass easu_, rcas_, fxaa_, hdr10_, hdr10_draw_, hdr10_final_;
+    Pass easu_, rcas_, fxaa_, hdr10_, hdr10_draw_, hdr10_final_, rcas_draw_;
     Image mid_, out_, aa_;
     VkExtent2D extent_{}, aa_extent_{};
     VkFormat format_ = VK_FORMAT_UNDEFINED;
