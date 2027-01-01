@@ -542,25 +542,47 @@ uintptr_t ref_argument(lua_State *L, ReadFrame &f, int index, uint32_t type) {
     address |= uintptr_t{1} << 63;
   return address;
 }
+bool fits_register(ValueKind kind) { return kind >= ValueKind::Bool && kind <= ValueKind::U64; }
+// ValueType:get_address() gives scripts the address of the box
+uintptr_t scalar_ref_argument(lua_State *L, ReadFrame &f, int index, uint32_t type) {
+  if (!lua_isinteger(L, index) || !push_cached_live_object(L, lua_tointeger(L, index), type))
+    throw std::runtime_error("Expected the address of a " + f.db.full_name(type));
+  auto box = object(L, -1);
+  lua_pop(L, 1);
+  if (box.type != type)
+    throw std::runtime_error("Expected the address of a " + f.db.full_name(type));
+  return reinterpret_cast<uintptr_t>(boxed_payload(f, box.address, type).data());
+}
+uintptr_t register_argument(lua_State *L, int index, ValueKind kind) {
+  uintptr_t value = 0;
+  write_scalar(L, index, kind, {reinterpret_cast<uint8_t *>(&value), sizeof(value)});
+  return value;
+}
 uintptr_t invoke_reference_method(lua_State *L, ReadFrame &f, uint32_t method,
                                   uintptr_t receiver, int arg, size_t sig,
-                                  uintptr_t ctx, std::span<uintptr_t> args) {
+                                  uintptr_t ctx, std::span<uintptr_t> args, uintptr_t &result) {
   auto &db = f.db;
   auto flags = read<uint16_t>(db.method_impl(method), 4);
+  auto returned = value_kind(db, db.parameter_type(sig, 0));
   if ((flags & (0x10 | 0x40)) ||
       value_kind(db, owner(db, method)) != ValueKind::Reference ||
-      value_kind(db, db.parameter_type(sig, 0)) != ValueKind::Void)
-    throw std::runtime_error("ByRef invocation requires a nonvirtual void instance method on a class: " +
+      (returned != ValueKind::Void && returned != ValueKind::Reference && returned != ValueKind::String))
+    throw std::runtime_error("ByRef invocation requires a nonvirtual instance method on a class without a value as result: " +
                              db.full_name(owner(db, method)) + "." + db.prototype(method, owner(db, method)));
   for (size_t i = 0; i < args.size(); ++i) {
     auto type = db.parameter_type(sig, i + 1);
     auto modifier = db.parameter_modifier(sig, i + 1);
     auto kind = value_kind(db, type);
-    if ((kind != ValueKind::Reference && kind != ValueKind::String) ||
+    bool scalar = fits_register(kind);
+    if ((!scalar && kind != ValueKind::Reference && kind != ValueKind::String) ||
         (modifier != 0 && modifier != 2))
-      throw std::runtime_error("Unsupported ByRef method signature");
-    args[i] = modifier == 2 ? ref_argument(L, f, arg + i, type)
-                            : method_argument(L, f, arg + i, type, true);
+      throw std::runtime_error("Unsupported ByRef method signature: " + db.prototype(method, owner(db, method)));
+    if (scalar)
+      args[i] = modifier == 2 ? scalar_ref_argument(L, f, arg + i, type)
+                              : register_argument(L, arg + i, kind);
+    else
+      args[i] = modifier == 2 ? ref_argument(L, f, arg + i, type)
+                              : method_argument(L, f, arg + i, type, true);
   }
 
   // NS's boxed Invoke would type-check the slot as an object and unbox it.
@@ -587,6 +609,7 @@ uintptr_t invoke_reference_method(lua_State *L, ReadFrame &f, uint32_t method,
   if (wrapper % 4 || wrapper - text >= f.main.seg_size[0])
     throw std::runtime_error("Invalid managed signature wrapper");
   reinterpret_cast<void (*)(InvokeFrame *, uintptr_t)>(wrapper)(&call, ctx);
+  result = call.result;
   return call.exception;
 }
 // The Switch build has no array bounds checks, so an index that throws on PC returns stray memory here.
@@ -678,7 +701,7 @@ int managed_call(lua_State *L, ReadFrame &f, uint32_t method,
   }
   uintptr_t result = 0, wrapper_exception = 0;
   if (!skip && byref)
-    wrapper_exception = invoke_reference_method(L, f, method, receiver, arg, sig, ctx, args);
+    wrapper_exception = invoke_reference_method(L, f, method, receiver, arg, sig, ctx, args, result);
   else if (!skip) {
     for (unsigned i = 0; i < count; ++i)
       args[i] = method_argument(L, f, arg + i, d.parameter_type(sig, i + 1), true);
