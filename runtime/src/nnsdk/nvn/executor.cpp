@@ -11250,8 +11250,14 @@ PicturePath Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkForm
     // frame da 4,4-4,8 ms de mediana en tf1, pk1, st1 y tk2; en cap1 el campamento a 27,2 fps con 32,6 ms de frame).
     // Con el frame del juego por encima de ~28,5 ms ya no caben los 33,3 ms: entonces el blit lineal (~0,5 ms), con
     // histéresis para no cambiar de nitidez a cada frame. <datos>/fsr_always: FSR siempre, como antes.
+    const VkExtent2D size{static_cast<uint32_t>(t.desc.width), static_cast<uint32_t>(t.desc.height)};
+    const bool whole = crop.offset.x == 0 && crop.offset.y == 0;
+    const VkExtent2D shown = picture_rect(extent).extent;
+    const bool same_size = whole && crop.extent.width == size.width && crop.extent.height == size.height &&
+                           shown.width == size.width && shown.height == size.height;
     bool fsr_ok = true;
-    if (!NVN_FLAG("fsr_always")) {
+    // (at the screen's size only the sharpening runs, which costs about as much as the blit)
+    if (!NVN_FLAG("fsr_always") && !(same_size && !NVN_FLAG("fsr_same_size"))) {
         const int64_t gpu = frame_gpu_ns_.load(std::memory_order_relaxed);
         // (por lo que dura el frame ahora: 30 y 60 con sus medidas; otro límite del menú, dejando sitio a los ~4,8 ms del FSR)
         const int64_t period = frame_period_ns();
@@ -11271,14 +11277,10 @@ PicturePath Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkForm
     } else {
         fsr_guard_off_ = false, fsr_guard_frames_ = 0;
     }
-    const VkExtent2D size{static_cast<uint32_t>(t.desc.width), static_cast<uint32_t>(t.desc.height)};
-    const bool whole = crop.offset.x == 0 && crop.offset.y == 0;
     const VkImageView fsr_view =
         whole && (fsr_ok || format == fsr::kHdr10Format) ? view(t, {}, ViewUse::Sampled) : VK_NULL_HANDLE;
-    const VkExtent2D shown = picture_rect(extent).extent;
-    final_pass_fits_ = format == fsr::kHdr10Format && fsr::draws_hdr10(frame) && whole && crop.extent.width == size.width &&
-                       crop.extent.height == size.height && shown.width == size.width && shown.height == size.height &&
-                       !NVN_FLAG("no_hdr_final") && !NVN_FLAG("async_present");
+    final_pass_fits_ = format == fsr::kHdr10Format && fsr::draws_hdr10(frame) && same_size && !NVN_FLAG("no_hdr_final") &&
+                       !NVN_FLAG("async_present");
     if (final_pass_.window == &t)
         return compose_picture(cmd, final_pass_.source->image, view(*final_pass_.source, final_pass_.view, ViewUse::Sampled), size,
                                crop, dst, format, extent, frame, &final_pass_.brightness);
