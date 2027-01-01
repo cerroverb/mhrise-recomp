@@ -357,6 +357,7 @@ struct Window {
     int next_texture = 0;
     uint64_t presented = 0;
     int64_t input_ns = 0;  // when the game read the controller for the frame being presented
+    bool mailbox = false;  // the swapchain was asked to show the newest frame (mailbox_wanted in window.cpp)
     // nvnWindowSetCrop: la parte de la textura que va a la pantalla (ancho 0: entera). MH Rise dibuja a 1280x720 en
     // texturas de 1920x1080 y recorta.
     VkRect2D crop{};

@@ -110,6 +110,23 @@ VkExtent2D window_size() {
 }
 #endif
 
+// With FIFO, a game as fast as the screen keeps two finished frames waiting. Mailbox shows the newest one at each refresh.
+// Generated frames need every frame shown, in order
+bool mailbox_wanted() {
+#ifdef __ANDROID__
+    return false;
+#else
+    return !NVN_FLAG("no_mailbox") && !NVN_FLAG("lsfg");
+#endif
+}
+
+bool offers_mailbox(VkPhysicalDevice gpu, VkSurfaceKHR surface) {
+    VkPresentModeKHR modes[16];
+    uint32_t count = std::size(modes);
+    if (vkGetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, &count, modes) < 0) return false;
+    return std::find(modes, modes + count, VK_PRESENT_MODE_MAILBOX_KHR) != modes + count;
+}
+
 bool build_swapchain(nvn::Window& w) {
     nvn::VkContext* c = nvn::vk();
     if (!c || !init_presenter(*c)) return false;
@@ -170,7 +187,8 @@ bool build_swapchain(nvn::Window& w) {
     info.preTransform = transform;
     info.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
     if (!(caps.supportedCompositeAlpha & info.compositeAlpha)) info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    w.mailbox = mailbox_wanted();
+    info.presentMode = w.mailbox && offers_mailbox(c->gpu, w.surface) ? VK_PRESENT_MODE_MAILBOX_KHR : VK_PRESENT_MODE_FIFO_KHR;
     info.clipped = VK_TRUE;
     if (VkResult r = vkCreateSwapchainKHR(c->device, &info, nullptr, &w.swapchain); r != VK_SUCCESS) {
         NVN_LOG("vkCreateSwapchainKHR: %s\n", nvn::vk_result_name(r));
@@ -695,6 +713,7 @@ void follow_native_window(nvn::Window& w) {
 #ifndef __ANDROID__
     if (state && serial != state->done.load(std::memory_order_relaxed)) w.rebuild = true;  // it changed size
 #endif
+    if (w.swapchain && w.mailbox != mailbox_wanted()) w.rebuild = true;
     if (!w.rebuild && (!state || serial == state->done.load(std::memory_order_relaxed))) return;
     void* now = state ? state->window.load(std::memory_order_acquire) : w.native_window;
     nvn::VkContext* c = nvn::vk();
