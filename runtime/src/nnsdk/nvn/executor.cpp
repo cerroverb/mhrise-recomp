@@ -1862,7 +1862,7 @@ private:
     BufferCache buffer_cache_{hash_ahead_};
     // Uniform/storage buffers ya copiados en el envío en curso: el juego no puede cambiar esa memoria
     // hasta que la GPU lo ejecute, así que varios draws que enlazan el mismo rango comparten la copia.
-    // Se vacía al empezar cada envío y con CopyBuffer (que sí escribe memoria a mitad de envío).
+    // Se vacía al empezar cada envío. CopyBuffer y ClearBuffer sí escriben memoria a mitad de envío: forget_copies.
     // Tabla plana (sin un nodo por copia: miles de malloc/free por frame) que se vacía cambiando de época.
     // Llena, no se apunta más: esos rangos se vuelven a copiar.
     // UpdateUniformBuffer también escribe a mitad de envío, pero en cada draw y unos pocos bytes: en vez de vaciarla,
@@ -1924,6 +1924,12 @@ private:
         uint64_t epoch_ = 1, invalidations_ = 0;
     };
     CopiedTable copied_;
+    bool keep_copies_ = true;  // no_keep_copies (read_flags)
+    // After a CopyBuffer or ClearBuffer wrote [address, address + size)
+    void forget_copies(uint64_t address, uint64_t size) {
+        if (keep_copies_) copied_.invalidate(address, size);
+        else copied_.clear();
+    }
     // Sets 0 de gráficos ya escritos en este envío de Vulkan, por contenido: un draw con el mismo layout y lo mismo enlazado
     // (buffers y tamaños, vistas y samplers: lo que guarda Layout::memo_key; los desplazamientos van en el bind) reutiliza
     // el set aunque no sea el del draw anterior con ese layout: cascadas de sombras, el pre-pase y el pase de color con el
@@ -3841,6 +3847,7 @@ void Executor::read_flags() {
     mirror_front_on_ = !NVN_FLAG("no_mirror_front");
     rehash_samples_ = !NVN_FLAG("no_rehash_samples");
     check_overlays_once_ = !NVN_FLAG("no_overlay_check_once");
+    keep_copies_ = !NVN_FLAG("no_keep_copies");
     buffer_cache_.fast_scan = !NVN_FLAG("no_fast_index_scan");
     memo_pipeline_ = !NVN_FLAG("no_pipeline_memo");
     fast_bindless_ = !NVN_FLAG("no_fast_bindless");
@@ -4026,7 +4033,7 @@ void Executor::apply(const Command& c) {
                         it = overlap ? erase_overlay(it) : std::next(it);
                     }
                 }
-                copied_.clear();
+                forget_copies(v.address, v.size);
             } else if constexpr (std::is_same_v<T, cmd::UpdateBuffer>) {
                 // UpdateUniformBuffer (las constantes de cada draw en MH Rise): como ClearBuffer, se escribe la memoria
                 // del juego al reproducir, en su sitio del orden. Lo que la GPU tuviera de ese rango deja de valer, y de
@@ -4076,7 +4083,7 @@ void Executor::apply(const Command& c) {
                 // Si el origen lo escribió la GPU (overlay), la copia se hace en la GPU: p. ej. NieR copia el número
                 // de balas que cuenta un compute al instanceCount de un draw indirecto.
                 if (copy_from_overlay(v.src, v.dst, v.size)) {
-                    copied_.clear();
+                    forget_copies(v.dst, v.size);
                     return;
                 }
                 // Los buffers son memoria del juego: la copia de la GPU es una copia de memoria aquí (y, si cae entera
@@ -4104,7 +4111,7 @@ void Executor::apply(const Command& c) {
                         it = overlap ? erase_overlay(it) : std::next(it);
                     }
                 }
-                copied_.clear();
+                forget_copies(v.dst, v.size);
             } else if constexpr (std::is_same_v<T, cmd::CopyTextureRef>) {
                 copy_texture(*v.copy);
             } else if constexpr (std::is_same_v<T, cmd::CopyBufferToTexture>) {
