@@ -306,7 +306,7 @@ void game_tweaks();
 // Copia la textura de la ventana a la imagen del swapchain (la llama window.cpp al presentar).
 // Con FSR 1 (fsr.cpp) si el formato lo permite; si no, un blit lineal.
 PicturePath blit_to_swapchain(Texture& texture, const VkRect2D& crop, VkImage swapchain_image, VkFormat format, VkExtent2D extent,
-                       VkCommandBuffer cmd);
+                       VkCommandBuffer cmd, VkFramebuffer frame = VK_NULL_HANDLE);
 // Se presentó un frame (window.cpp): las texturas que escribe la CPU se revisan una vez por frame.
 void next_frame();
 // Para la resolución dinámica (window.cpp): la GPU del último frame del juego que ya se leyó (sus timestamps de

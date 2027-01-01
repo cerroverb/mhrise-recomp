@@ -18,7 +18,8 @@ void release_if_resized(VkExtent2D output, VkFormat format);
 // llama hace el blit de siempre.
 // viewport: la zona de src (desde 0,0) que se escala; src_extent, el tamaño de la textura entera.
 // dst_extent and dst_offset: the rectangle of dst the picture goes to (the aspect ratio setting, window.cpp).
+// frame: dst as the target of present_pass, if it has one. The HDR10 picture is then drawn straight into it.
 bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExtent2D viewport, VkImage dst,
-            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset = {});
+            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset = {}, VkFramebuffer frame = VK_NULL_HANDLE);
 
 }  // namespace nvn::fsr

@@ -99,6 +99,7 @@ generation and Performance. Frame generation there needs `lsfg` on when the game
 | `no_depth_in_place` | A depth texture that a draw reads while it is also the bound depth target is copied first, even if the draw writes no depth. For comparing. Live. |
 | `no_watch_blocks` | The check of watched memory passes by 256 KB blocks with no write since its last look. With this switch it goes over every 4 KB page each time, as before. |
 | `no_rehash_samples` | When a command writes into part of a buffer the GPU also wrote, only the hash samples in that part are made again. With this switch all of the buffer's are, as before. Live. |
+| `no_hdr_draw` | With `hdr`, the picture is drawn straight into the screen's image. With this switch it is computed into an image of its own and copied, as before. Live. |
 | `no_overlay_check_once` | Before such a write, the buffer is checked for changes made by the CPU once per submit. With this switch it is checked at every write, as before. Live. |
 | `no_watch_vertices` | Vertex and index data over 16 KB that stays the same is not hashed again until one of its pages is written. With this switch it is hashed in every submit, as before. Live. |
 | `no_watch_prints` | A texture over 64 KB whose memory stays the same is not hashed again until one of its pages is written. With this switch it is hashed in every frame, as before. Live. |

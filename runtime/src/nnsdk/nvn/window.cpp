@@ -749,7 +749,8 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
     // Lo que el juego dibujó en la textura de la ventana, escalado a la pantalla; si aún no hay
     // imagen (no se ha dibujado nada), su último color de borrado.
     const auto crop = t ? picture_crop({uint32_t(t->desc.width), uint32_t(t->desc.height)}, w.crop) : VkRect2D{};
-    const auto path = t ? blit_to_swapchain(*t, crop, target.image, w.format, w.extent, slot.cmd) : PicturePath::Clear;
+    const auto path = t ? blit_to_swapchain(*t, crop, target.image, w.format, w.extent, slot.cmd, target.framebuffer)
+                        : PicturePath::Clear;
     if (path == PicturePath::Clear) {
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(slot.cmd, target.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &color, 1, &range);

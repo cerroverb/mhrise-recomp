@@ -1,10 +1,12 @@
 #include "nnsdk/nvn/present_image.h"
+#include "nnsdk/nvn/commands.h"
 #include "nnsdk/nvn/flags.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/nvn/resource_access.h"
 #include "nnsdk/runtime.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace nvn {
 VkRect2D picture_rect(VkExtent2D screen) {
@@ -30,8 +32,46 @@ VkRect2D picture_crop(VkExtent2D source, VkRect2D crop) {
     crop.extent.height = crop.extent.height ? std::min(crop.extent.height, height) : height;
     return crop;
 }
+
+VkRenderPass present_pass(VkFormat format, VkAttachmentLoadOp load) {
+    static std::map<std::pair<VkFormat, VkAttachmentLoadOp>, VkRenderPass> passes;
+    VkRenderPass& pass = passes[{format, load}];
+    if (pass) return pass;
+    VkAttachmentDescription color{};
+    color.format = format;
+    color.samples = VK_SAMPLE_COUNT_1_BIT;
+    color.loadOp = load;
+    color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    color.initialLayout = color.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const VkAttachmentReference reference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &reference;
+    const VkAccessFlags draws = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    const VkSubpassDependency dependencies[] = {
+        {VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+         VK_ACCESS_TRANSFER_WRITE_BIT, draws, 0},
+        {0, VK_SUBPASS_EXTERNAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, 0}};
+    VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    info.attachmentCount = 1;
+    info.pAttachments = &color;
+    info.subpassCount = 1;
+    info.pSubpasses = &subpass;
+    info.dependencyCount = 2;
+    info.pDependencies = dependencies;
+    if (VkResult r = vkCreateRenderPass(vk()->device, &info, nullptr, &pass); r != VK_SUCCESS) {
+        NVN_LOG("present render pass: %s\n", vk_result_name(r));
+        return pass = VK_NULL_HANDLE;
+    }
+    return pass;
+}
+
 PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr_view, VkExtent2D size, VkRect2D crop,
-                     VkImage target, VkFormat format, VkExtent2D extent) {
+                     VkImage target, VkFormat format, VkExtent2D extent, VkFramebuffer frame) {
     const auto out = picture_rect(extent);
     constexpr VkImageSubresourceRange color{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (out.extent.width != extent.width || out.extent.height != extent.height) {
@@ -39,7 +79,8 @@ PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr
         vkCmdClearColorImage(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &color);
         order_present_writes(cmd, target);
     }
-    if (fsr_view && fsr::record(cmd, fsr_view, size, crop.extent, target, format, out.extent, out.offset)) return PicturePath::Fsr;
+    if (fsr_view && fsr::record(cmd, fsr_view, size, crop.extent, target, format, out.extent, out.offset, frame))
+        return PicturePath::Fsr;
     if (format == fsr::kHdr10Format) return PicturePath::Clear;  // (a plain copy would come out far too bright)
     sync_image(cmd, source, color, prior_writes, transfer_read);
     VkImageBlit b{};

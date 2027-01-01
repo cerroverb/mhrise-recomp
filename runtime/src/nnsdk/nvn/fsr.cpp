@@ -9,6 +9,7 @@
 #include "nnsdk/nvn/hdr.h"
 #include "nnsdk/nvn/commands.h"
 #include "nnsdk/nvn/nvn.h"
+#include "nnsdk/nvn/present_image.h"
 #include "nnsdk/nvn/shaders/spirv.h"
 
 namespace nvn::fsr {
@@ -41,21 +42,29 @@ public:
         extent_ = {};
     }
     bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D in, VkExtent2D viewport, VkImage dst, VkFormat format,
-                VkExtent2D out, VkOffset2D at) {
+                VkExtent2D out, VkOffset2D at, VkFramebuffer frame) {
         const bool hdr10 = format == kHdr10Format;
         if (failed_ || !src || (!hdr10 && (format != VK_FORMAT_R8G8B8A8_UNORM || NVN_FLAG("no_fsr")))) return false;
-        if (!setup() || !images(out, format)) return false;
+        if (!setup()) return false;
+        const bool draws = hdr10 && frame && hdr10_draw_.pipeline && !NVN_FLAG("no_hdr_draw");
+        if (!draws && !images(out, format)) return false;
 
         // Lo de antes en la cola (el frame del juego, el FSR del frame anterior que leía estas imágenes) antes que esto.
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
         mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             draws ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0,
                              nullptr, 0, nullptr);
 
         if (hdr10) {
-            const float constants[4] = {float(viewport.width) / in.width / out.width,
-                                        float(viewport.height) / in.height / out.height, white_nits()};
+            const float constants[6] = {float(viewport.width) / in.width / out.width,
+                                        float(viewport.height) / in.height / out.height, white_nits(), 0,
+                                        float(at.x), float(at.y)};
+            if (draws) {
+                draw(cmd, hdr10_draw_, src, frame, constants, sizeof constants, {at, out});
+                return true;
+            }
             dispatch(cmd, hdr10_, src, out_.view, constants, sizeof constants, out);
             copy_out(cmd, dst, out, at);
             return true;
@@ -135,7 +144,7 @@ private:
         si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         if (vkCreateSampler(c->device, &si, nullptr, &sampler_) != VK_SUCCESS) return fail("vkCreateSampler");
         const VkDescriptorSetLayoutBinding b[2] = {
-            {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+            {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, kStages, nullptr},
             {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         dl.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
@@ -143,7 +152,7 @@ private:
         dl.pBindings = b;
         if (vkCreateDescriptorSetLayout(c->device, &dl, nullptr, &set_layout_) != VK_SUCCESS)
             return fail("vkCreateDescriptorSetLayout");
-        const VkPushConstantRange pc{VK_SHADER_STAGE_COMPUTE_BIT, 0, 64};
+        const VkPushConstantRange pc{kStages, 0, 64};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount = 1;
         pl.pSetLayouts = &set_layout_;
@@ -161,17 +170,24 @@ private:
             return fail("no se crearon sus pipelines");
         NVN_LOG("fsr: listo (EASU + RCAS, %s)\n", half ? "FP16" : "FP32");
         if (hdr::wanted() && !pipeline(hdr10_, k_hdr10_spv, sizeof k_hdr10_spv)) return fail("no HDR10 pipeline");
+        if (hdr::wanted() && !draw_pipeline(hdr10_draw_, k_hdr10_draw_spv, sizeof k_hdr10_draw_spv, kHdr10Format))
+            NVN_LOG("hdr10: no pipeline to draw with; computed and copied\n");
         if (!pipeline(fxaa_, k_fxaa_spv, sizeof k_fxaa_spv)) NVN_LOG("fxaa: its pipeline could not be made; off\n");
         return true;
     }
 
-    bool pipeline(Pass& pass, const uint32_t* code, size_t size) {
-        VkContext* c = vk();
+    static VkShaderModule shader(const uint32_t* code, size_t size) {
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         mi.codeSize = size;
         mi.pCode = code;
         VkShaderModule module;
-        if (vkCreateShaderModule(c->device, &mi, nullptr, &module) != VK_SUCCESS) return false;
+        return vkCreateShaderModule(vk()->device, &mi, nullptr, &module) == VK_SUCCESS ? module : VK_NULL_HANDLE;
+    }
+
+    bool pipeline(Pass& pass, const uint32_t* code, size_t size) {
+        VkContext* c = vk();
+        const VkShaderModule module = shader(code, size);
+        if (!module) return false;
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -181,6 +197,56 @@ private:
         const VkResult r = vkCreateComputePipelines(c->device, VK_NULL_HANDLE, 1, &ci, nullptr, &pass.pipeline);
         vkDestroyShaderModule(c->device, module, nullptr);
         return r == VK_SUCCESS;
+    }
+
+    // One triangle over the whole viewport, for present_pass
+    bool draw_pipeline(Pass& pass, const uint32_t* code, size_t size, VkFormat format) {
+        const VkDevice device = vk()->device;
+        const VkRenderPass target = present_pass(format, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+        const VkShaderModule vertex = shader(k_whole_target_spv, sizeof k_whole_target_spv), fragment = shader(code, size);
+        VkPipelineShaderStageCreateInfo stages[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
+                                                     {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
+        stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        stages[0].module = vertex;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = fragment;
+        stages[0].pName = stages[1].pName = "main";
+        const VkPipelineVertexInputStateCreateInfo no_vertices{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo triangles{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        triangles.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        viewport.viewportCount = viewport.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        raster.lineWidth = 1;
+        VkPipelineMultisampleStateCreateInfo samples{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        samples.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineColorBlendAttachmentState written{};
+        written.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT |
+                                 VK_COLOR_COMPONENT_A_BIT;
+        VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        blend.attachmentCount = 1;
+        blend.pAttachments = &written;
+        const VkDynamicState at_draw[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dynamic.dynamicStateCount = 2;
+        dynamic.pDynamicStates = at_draw;
+        VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        gi.stageCount = 2;
+        gi.pStages = stages;
+        gi.pVertexInputState = &no_vertices;
+        gi.pInputAssemblyState = &triangles;
+        gi.pViewportState = &viewport;
+        gi.pRasterizationState = &raster;
+        gi.pMultisampleState = &samples;
+        gi.pColorBlendState = &blend;
+        gi.pDynamicState = &dynamic;
+        gi.layout = layout_;
+        gi.renderPass = target;
+        const bool ok = target && vertex && fragment &&
+                        vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &pass.pipeline) == VK_SUCCESS;
+        vkDestroyShaderModule(device, vertex, nullptr);
+        vkDestroyShaderModule(device, fragment, nullptr);
+        return ok;
     }
 
     bool image(Image& img, VkExtent2D extent, VkImageUsageFlags usage, VkFormat format = VK_FORMAT_R8G8B8A8_UNORM) {
@@ -280,16 +346,40 @@ private:
         w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         w[1].pImageInfo = &store;
         push_(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 2, w);
-        if (size) vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, size, constants);
+        if (size) vkCmdPushConstants(cmd, layout_, kStages, 0, size, constants);
         vkCmdDispatch(cmd, (out.width + 15) / 16, (out.height + 15) / 16, 1);  // 64 hilos, 16x16 píxeles cada grupo
     }
 
+    void draw(VkCommandBuffer cmd, const Pass& pass, VkImageView src, VkFramebuffer frame, const void* constants,
+              uint32_t size, VkRect2D area) {
+        VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+        begin.renderPass = present_pass(kHdr10Format, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+        begin.framebuffer = frame;
+        begin.renderArea = area;
+        vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.pipeline);
+        const VkViewport viewport{float(area.offset.x), float(area.offset.y), float(area.extent.width),
+                                  float(area.extent.height), 0, 1};
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &area);
+        const VkDescriptorImageInfo in{sampler_, src, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet source{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        source.descriptorCount = 1;
+        source.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        source.pImageInfo = &in;
+        push_(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &source);
+        vkCmdPushConstants(cmd, layout_, kStages, 0, size, constants);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+    }
+
+    static constexpr VkShaderStageFlags kStages = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     bool failed_ = false, pending_layout_ = false;
     PFN_vkCmdPushDescriptorSetKHR push_ = nullptr;
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    Pass easu_, rcas_, fxaa_, hdr10_;
+    Pass easu_, rcas_, fxaa_, hdr10_, hdr10_draw_;
     Image mid_, out_, aa_;
     VkExtent2D extent_{}, aa_extent_{};
     VkFormat format_ = VK_FORMAT_UNDEFINED;
@@ -311,8 +401,8 @@ float white_nits() {
 void release_if_resized(VkExtent2D output, VkFormat format) { g_fsr.release_if_resized(output, format); }
 
 bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExtent2D viewport, VkImage dst,
-            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset) {
-    return g_fsr.record(cmd, src, src_extent, viewport, dst, dst_format, dst_extent, dst_offset);
+            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset, VkFramebuffer frame) {
+    return g_fsr.record(cmd, src, src_extent, viewport, dst, dst_format, dst_extent, dst_offset, frame);
 }
 
 }  // namespace nvn::fsr
