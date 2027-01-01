@@ -59,6 +59,7 @@
 #include "nnsdk/nvn/hud.h"
 #include "nnsdk/nvn/lsfg/framegen.h"
 #include "nnsdk/nvn/flags.h"
+#include "nnsdk/nvn/late_input.h"
 #include "nnsdk/nvn/fsr.h"
 #include "nnsdk/runtime.h"
 #include "nnsdk/nvn/flags.h"
@@ -143,6 +144,7 @@ constexpr int kLoggedDraws = 12;
 
 std::recursive_mutex g_mutex;  // el estado del ejecutor (y lo que lee de las texturas y samplers del juego)
 // Perfil de cargas: lo que los hilos del juego esperan a g_mutex en texture.cpp (el ejecutor lo tiene durante todo un envío).
+std::atomic<int64_t> g_first_gpu_work{0};  // of the frame being replayed
 std::atomic<uint64_t> g_executor_lock_waits{0}, g_executor_lock_wait_ns{0};
 // La VkQueue no admite accesos concurrentes: cada vkQueueSubmit/vkQueuePresentKHR, y nada más. Aparte de g_mutex
 // para que presentar (y sus esperas al fence y al swapchain) no espere a que acabe una reproducción.
@@ -3012,6 +3014,8 @@ void Executor::finish(bool wait) {
             f.pending = true;
         }
         submitted_.store(f.submit, std::memory_order_release);
+        int64_t none = 0;
+        if (g_first_gpu_work.compare_exchange_strong(none, now_ns(), std::memory_order_relaxed)) late_input::gpu_work_sent();
         prof_submits_++;
         if (wait) wait_slot(f);
     }
@@ -12961,6 +12965,8 @@ public:
             return ticket;
         }
         start_locked();
+        if (!game_times_.first_list) game_times_.first_list = now_ns();
+        late_input::lists_begun();
         jobs_.push_back({lists, nullptr, 0, ticket, host_sync});
         work_cv_.notify_one();
         return ticket;
@@ -12976,7 +12982,11 @@ public:
         start_locked();
         done_cv_.wait(lock, [&] { return presents_pending_ < 2; });  // dos frames por delante como mucho
         presents_pending_++;
-        jobs_.push_back({{}, &w, index, 0, nullptr, nnsdk::last_input_read_ns()});
+        late_input::lists_ended();
+        game_times_.input = late_input::frame_input_ns();
+        game_times_.handed_over = now_ns();
+        jobs_.push_back({{}, &w, index, 0, nullptr, game_times_});
+        game_times_ = {.begun = now_ns()};
         work_cv_.notify_one();
     }
     uint64_t last_ticket() {
@@ -13019,7 +13029,7 @@ private:
         int index;
         uint64_t ticket;
         void* host_sync = nullptr;
-        int64_t input_ns = 0;
+        Window::FrameTimes times;
     };
     bool async() {
         if (++checks_ % 64 == 1) {  // mirar el fichero de vez en cuando, no en cada envío
@@ -13074,11 +13084,14 @@ private:
                 set_thread_nice(nice, "NvnSubmit");
             }
             if (job.window) {
-                job.window->input_ns = job.input_ns;
+                job.window->times = job.times;
+                job.window->times.replay = std::exchange(replay_ns_, 0);
+                job.window->times.gpu = g_first_gpu_work.exchange(0);
                 nvn::present(*job.window, job.index);
                 lock.lock();
                 presents_pending_--;
             } else {
+                if (!replay_ns_) replay_ns_ = now_ns();
                 run(job.lists, job.ticket, job.host_sync);
                 lock.lock();
             }
@@ -13094,6 +13107,8 @@ private:
     std::map<uint64_t, uint64_t> gpu_submit_;                 // ticket -> envío de Vulkan
     uint64_t queued_ = 0, done_ = 0, checks_ = 0;
     int presents_pending_ = 0;
+    Window::FrameTimes game_times_;
+    int64_t replay_ns_ = 0;
     bool busy_ = false, sync_mode_ = false, started_ = false;
 };
 SubmitQueue g_submit_queue;

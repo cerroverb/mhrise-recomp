@@ -344,6 +344,9 @@ struct Program {
     uint64_t generation = 0;
 };
 
+inline int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 struct Window {
     void* native_window = nullptr;
     int present_interval = 1;
@@ -356,7 +359,10 @@ struct Window {
     VkResult queue_image(uint32_t index, const VkPresentTimeGOOGLE* when);
     int next_texture = 0;
     uint64_t presented = 0;
-    int64_t input_ns = 0;  // when the game read the controller for the frame being presented
+    struct FrameTimes {
+        int64_t begun = 0, input = 0, first_list = 0, handed_over = 0;  // game: last present done, controller read, lists
+        int64_t replay = 0, gpu = 0;                                     // NvnSubmit: first list begun, first work for the GPU
+    } times;  // of the frame being presented (CLOCK_MONOTONIC)
     bool mailbox = false;  // the swapchain was asked to show the newest frame (mailbox_wanted in window.cpp)
     // nvnWindowSetCrop: la parte de la textura que va a la pantalla (ancho 0: entera). MH Rise dibuja a 1280x720 en
     // texturas de 1920x1080 y recorta.

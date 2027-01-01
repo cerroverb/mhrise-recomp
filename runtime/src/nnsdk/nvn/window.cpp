@@ -358,9 +358,9 @@ LsfgPacer g_lsfg_pacer;
 // <data>/latency_log: from the game's read of the controller to the frame on screen, every 10 s
 class InputLatency {
 public:
-    VkPresentTimeGOOGLE sent(int64_t input_ns) {
+    VkPresentTimeGOOGLE sent(const nvn::Window::FrameTimes& times) {
         id_++;
-        sent_[id_ % kRing] = {id_, input_ns};
+        sent_[id_ % kRing] = {id_, times, nvn::now_ns()};
         return {id_, 0};
     }
     void collect(VkDevice device, VkSwapchainKHR swapchain) {
@@ -371,29 +371,37 @@ public:
         if (get_past(device, swapchain, &n, past) < 0) return;
         for (uint32_t k = 0; k < n; k++) {
             const Sent& s = sent_[past[k].presentID % kRing];
-            if (s.id != past[k].presentID || !s.input_ns) continue;
-            const int64_t ns = static_cast<int64_t>(past[k].actualPresentTime) - s.input_ns;
-            sum_ns_ += ns, worst_ns_ = std::max(worst_ns_, ns), frames_++;
+            if (s.id != past[k].presentID || !s.times.input) continue;
+            const int64_t shown = static_cast<int64_t>(past[k].actualPresentTime), input = s.times.input;
+            const int64_t at[kSteps] = {s.times.begun, s.times.first_list, s.times.handed_over, s.times.replay,
+                                        s.times.gpu, s.presented, shown};
+            for (int step = 0; step < kSteps; step++) sum_ns_[step] += at[step] - input;
+            worst_ns_ = std::max(worst_ns_, shown - input), frames_++;
         }
-        const auto now = std::chrono::steady_clock::now();
-        if (now - logged_ < std::chrono::seconds(10)) return;
+        const int64_t now = nvn::now_ns();
+        if (now - logged_ns_ < 10'000'000'000) return;
+        auto ms = [&](int step) { return sum_ns_[step] / 1e6 / frames_; };
         if (frames_)
-            NVN_LOG("latency: controller read to screen %.1f ms (worst %.1f, %d frames)\n", sum_ns_ / 1e6 / frames_, worst_ns_ / 1e6,
-                    frames_);
-        logged_ = now, sum_ns_ = worst_ns_ = 0, frames_ = 0;
+            NVN_LOG("latency: controller read to screen %.1f ms (worst %.1f, %d frames). From the read: game frame begun %.1f, "
+                    "first list %.1f, last %.1f; replay begun %.1f, first GPU work %.1f, presented %.1f\n",
+                    ms(6), worst_ns_ / 1e6, frames_, ms(0), ms(1), ms(2), ms(3), ms(4), ms(5));
+        logged_ns_ = now, worst_ns_ = 0, frames_ = 0;
+        std::fill(std::begin(sum_ns_), std::end(sum_ns_), 0);
     }
 
 private:
     static constexpr uint32_t kRing = 64;
+    static constexpr int kSteps = 7;
     struct Sent {
         uint32_t id = 0;
-        int64_t input_ns = 0;
+        nvn::Window::FrameTimes times;
+        int64_t presented = 0;
     };
     Sent sent_[kRing];
     uint32_t id_ = 0;
-    int64_t sum_ns_ = 0, worst_ns_ = 0;
+    int64_t sum_ns_[kSteps] = {}, worst_ns_ = 0;
     int frames_ = 0;
-    std::chrono::steady_clock::time_point logged_ = std::chrono::steady_clock::now();
+    int64_t logged_ns_ = nvn::now_ns();
 };
 InputLatency g_input_latency;
 
@@ -854,7 +862,7 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
             static_cast<uint64_t>(generated_ns + lsfg::spacing_ns() + g_lsfg_pacer.margin_ns(c->device, w.swapchain));
     }
     const bool measured = !generated_ns && c->display_timing && NVN_FLAG("latency_log");
-    if (measured) when = g_input_latency.sent(w.input_ns);
+    if (measured) when = g_input_latency.sent(w.times);
     {
         std::lock_guard queue_lock(vk_queue_mutex());
         r = w.queue_image(image, generated_ns || measured ? &when : nullptr);

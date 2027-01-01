@@ -65,6 +65,7 @@ add_library(nnsdk SHARED
   src/nnsdk/nvn/driver_pipeline_cache.cpp
   src/nnsdk/nvn/gpu_memory.cpp
   src/nnsdk/nvn/memory.cpp
+  src/nnsdk/nvn/late_input.cpp
   src/nnsdk/nvn/layout.cpp
   src/nnsdk/nvn/lsfg/chain.cpp
   src/nnsdk/nvn/lsfg/dll.cpp
