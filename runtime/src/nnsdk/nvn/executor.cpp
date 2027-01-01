@@ -654,16 +654,16 @@ public:
 
 // Cuatro cadenas independientes (como xxh64): la CPU las solapa en vez de esperar cada multiplicación. Mira los
 // mismos bytes que antes; se calcula cada envío para cada malla cacheada (~1 ms por frame en la fábrica).
-uint64_t range_hash(const uint8_t* p, size_t size) {
-    constexpr uint64_t kP1 = 0x9E3779B185EBCA87ULL, kP2 = 0xC2B2AE3D27D4EB4FULL;
-    uint64_t v[4] = {size ^ kP1, size + kP2, size, size - kP1};
-    auto round = [](uint64_t acc, uint64_t w) {
+struct HashLanes {
+    static constexpr uint64_t kP1 = 0x9E3779B185EBCA87ULL, kP2 = 0xC2B2AE3D27D4EB4FULL;
+    uint64_t v[4], tail = 1469598103934665603ULL;
+    explicit HashLanes(uint64_t seed) : v{seed ^ kP1, seed + kP2, seed, seed - kP1} {}
+    static uint64_t round(uint64_t acc, uint64_t w) {
         acc += w * kP2;
         acc = (acc << 31) | (acc >> 33);
         return acc * kP1;
-    };
-    uint64_t tail = 1469598103934665603ULL;
-    auto mix = [&](const uint8_t* q, size_t n) {
+    }
+    void mix(const uint8_t* q, size_t n) {
         size_t k = 0;
         for (; k + 32 <= n; k += 32) {
             uint64_t w[4];
@@ -676,28 +676,44 @@ uint64_t range_hash(const uint8_t* p, size_t size) {
             v[0] = round(v[0], w);
         }
         for (; k < n; k++) tail = (tail ^ q[k]) * 1099511628211ULL;  // la cola (rangos de 4 bytes: contadores)
-    };
-    if (size <= 16 * 1024) {
-        mix(p, size);
-    } else {
-        // Como content_hash: las muestras de más adelante, pedidas antes (las dos líneas: la dirección no va alineada).
-        const bool prefetch = prefetch_hashes();
-        if (prefetch)
-            for (size_t off = 0; off < kPrefetchAhead && off + 64 <= size; off += 2048)
-                __builtin_prefetch(p + off), __builtin_prefetch(p + off + 63);
-        for (size_t off = 0; off + 64 <= size; off += 2048) {
-            if (prefetch && off + kPrefetchAhead + 64 <= size)
-                __builtin_prefetch(p + off + kPrefetchAhead), __builtin_prefetch(p + off + kPrefetchAhead + 63);
-            mix(p + off, 64);
-        }
-        mix(p + size - 256, 256);
     }
-    uint64_t h = ((v[0] << 1) | (v[0] >> 63)) + ((v[1] << 7) | (v[1] >> 57)) + ((v[2] << 12) | (v[2] >> 52)) +
-                 ((v[3] << 18) | (v[3] >> 46));
-    h ^= tail;
-    h ^= h >> 33;
-    h *= kP2;
-    return h ^ (h >> 29);
+    uint64_t finish() const {
+        uint64_t h = ((v[0] << 1) | (v[0] >> 63)) + ((v[1] << 7) | (v[1] >> 57)) + ((v[2] << 12) | (v[2] >> 52)) +
+                     ((v[3] << 18) | (v[3] >> 46));
+        h ^= tail;
+        h ^= h >> 33;
+        h *= kP2;
+        return h ^ (h >> 29);
+    }
+};
+
+// Ranges over this size are hashed by samples, 64 bytes in every 2 KB and the last 256. Each sample has a hash of its own
+// and the range's is their sum, so that one that changes can be replaced (Executor::rehash_samples)
+constexpr size_t kHashWhole = 16 * 1024, kSampleStep = 2048, kSampleBytes = 64, kLastSampleBytes = 256;
+size_t sample_count(size_t size) { return (size - kSampleBytes) / kSampleStep + 2; }
+uint64_t sample_hash(const uint8_t* p, size_t size, size_t sample) {
+    HashLanes lanes(size + sample);
+    if (sample + 1 == sample_count(size)) lanes.mix(p + size - kLastSampleBytes, kLastSampleBytes);
+    else lanes.mix(p + sample * kSampleStep, kSampleBytes);
+    return lanes.finish();
+}
+
+uint64_t range_hash(const uint8_t* p, size_t size) {
+    if (size <= kHashWhole) {
+        HashLanes lanes(size);
+        lanes.mix(p, size);
+        return lanes.finish();
+    }
+    // Como content_hash: las muestras de más adelante, pedidas antes (las dos líneas: la dirección no va alineada).
+    const bool prefetch = prefetch_hashes();
+    const size_t samples = sample_count(size), ahead = kPrefetchAhead / kSampleStep;
+    uint64_t sum = 0;
+    for (size_t k = 0; k < samples; k++) {
+        if (const size_t off = (k + ahead) * kSampleStep; prefetch && off + kSampleBytes <= size)
+            __builtin_prefetch(p + off), __builtin_prefetch(p + off + kSampleBytes - 1);
+        sum += sample_hash(p, size, k);
+    }
+    return sum;
 }
 
 // Huella de todos los bytes (range_hash solo mira 64 de cada 2 KB pasados 16 KB): por trozos de 16 KB, que range_hash
@@ -1992,6 +2008,8 @@ private:
         VkDeviceSize offset = 0;  // dónde está la dirección de inicio dentro de buffer
         uint8_t* data = nullptr;  // la misma memoria, mapeada (DEPURACIÓN: leer lo que escribió la GPU)
         uint64_t size = 0, cpu_hash = 0, checked = 0;
+        std::vector<uint64_t> samples;  // those cpu_hash is the sum of, once patched (rehash_samples)
+        void set_hash(uint64_t hash) { cpu_hash = hash, samples.clear(); }
         // Envío de Vulkan que lo escribió por última vez; el de la última copia de lectura (al final de un envío que
         // lo escribió, la GPU lo copia a readback) y el último que se devolvió a la memoria del juego.
         uint64_t written = 0, readback_submit = 0, written_back = 0;
@@ -2403,6 +2421,10 @@ private:
     std::map<uint64_t, Overlay>::iterator overlay_containing(uint64_t address, uint64_t size);
     // Tras escribir la CPU ese rango en la memoria del juego: lo mismo en el overlay, en la GPU y en orden.
     void patch_overlay(std::map<uint64_t, Overlay>::iterator it, uint64_t address, uint64_t size);
+    // After a command wrote [address, address + size) in the overlay's range: its hash, from the samples there alone. MH Rise
+    // writes a few hundred bytes into two overlays of 10 MB several times a frame
+    void rehash_samples(uint64_t start, Overlay& o, uint64_t address, uint64_t size);
+    bool rehash_samples_ = true;  // no_rehash_samples (read_flags)
     // La CPU (un comando) escribe [address, address+size) y no cae entero en un overlay: antes de escribir, los que toca,
     // con lo de la GPU y aún al día (sus direcciones); después, cpu_wrote_partial les copia la parte escrita y conserva el
     // resto de lo de la GPU (antes se tiraban enteros). Los demás que toca, fuera, como antes: la CPU ya los había
@@ -3070,7 +3092,7 @@ void Executor::compact_overlays() {
         o.offset = a.offset + skew;
         o.data = a.data + skew;
         o.size = k.bytes.size();
-        o.cpu_hash = k.cpu_hash;
+        o.set_hash(k.cpu_hash);
         o.checked = k.checked;
         o.writers = k.writers;  // sigue siendo estado de la GPU en la próxima compactación
         o.slot_offset = a.offset, o.slot_size = k.bytes.size() + 256, o.slot_data = a.data;
@@ -3817,6 +3839,7 @@ void Executor::read_flags() {
     watch_overlays_ = !NVN_FLAG("no_watch_overlays");
     overlay_front_on_ = !NVN_FLAG("no_overlay_front");
     mirror_front_on_ = !NVN_FLAG("no_mirror_front");
+    rehash_samples_ = !NVN_FLAG("no_rehash_samples");
     buffer_cache_.fast_scan = !NVN_FLAG("no_fast_index_scan");
     memo_pipeline_ = !NVN_FLAG("no_pipeline_memo");
     fast_bindless_ = !NVN_FLAG("no_fast_bindless");
@@ -9313,7 +9336,7 @@ bool Executor::overlay_unchanged(uint64_t address, Overlay& o) {
     if (now == o.cpu_hash) return true;
     auto it = delivered_hash_.find(address);
     if (it == delivered_hash_.end() || it->second != now) return false;
-    o.cpu_hash = now;  // lo entregamos nosotros: la GPU sigue mandando
+    o.set_hash(now);  // lo entregamos nosotros: la GPU sigue mandando
     return true;
 }
 
@@ -10015,7 +10038,7 @@ const Executor::Overlay* Executor::merge_overlays(uint64_t address, uint64_t siz
         po.data = pa.data + pskew;
         po.size = pc.size;
         po.slot_offset = pa.offset, po.slot_size = piece_slot, po.slot_data = pa.data;
-        po.cpu_hash = range_hash(reinterpret_cast<const uint8_t*>(pc.start), pc.size);
+        po.set_hash(range_hash(reinterpret_cast<const uint8_t*>(pc.start), pc.size));
         po.checked = submit_index_;
         po.writers = pc.writers;
         po.written = pc.written;
@@ -10043,7 +10066,7 @@ const Executor::Overlay* Executor::merge_overlays(uint64_t address, uint64_t siz
         o.data = a.data + skew;
         o.size = size;
         o.slot_offset = a.offset, o.slot_size = slot_size, o.slot_data = a.data;
-        o.cpu_hash = range_hash(reinterpret_cast<const uint8_t*>(address), size);
+        o.set_hash(range_hash(reinterpret_cast<const uint8_t*>(address), size));
         o.checked = submit_index_;
         o.writers = writers;  // sigue siendo de la GPU (otra unión, compactación)
         o.written = written;
@@ -10139,7 +10162,7 @@ const Executor::Overlay* Executor::make_overlay(uint64_t address, uint64_t size,
     o.size = size;
     o.slot_offset = a.offset, o.slot_size = slot_size, o.slot_data = a.data;
     filter_overlay(address, size, +1);
-    o.cpu_hash = range_hash(reinterpret_cast<const uint8_t*>(address), size);
+    o.set_hash(range_hash(reinterpret_cast<const uint8_t*>(address), size));
     o.checked = submit_index_;
     *offset = o.offset;
     if (vigilar_nan_) {  // DEPURACIÓN: quién lo crea y lo que copia de la memoria del juego
@@ -10615,6 +10638,29 @@ std::map<uint64_t, Executor::Overlay>::iterator Executor::overlay_containing(uin
     return it;
 }
 
+void Executor::rehash_samples(uint64_t start, Overlay& o, uint64_t address, uint64_t size) {
+    const auto* p = reinterpret_cast<const uint8_t*>(start);
+    if (o.size <= kHashWhole || !rehash_samples_) {
+        o.set_hash(range_hash(p, o.size));
+        return;
+    }
+    const size_t count = sample_count(o.size);
+    auto replace = [&](size_t k) {
+        const uint64_t h = sample_hash(p, o.size, k);
+        o.cpu_hash += h - o.samples[k];
+        o.samples[k] = h;
+    };
+    if (o.samples.empty()) {
+        o.samples.resize(count);
+        o.cpu_hash = 0;
+        for (size_t k = 0; k < count; k++) replace(k);
+        return;
+    }
+    const uint64_t from = address - start, to = from + size;
+    for (size_t k = from / kSampleStep; k + 1 < count && k * kSampleStep < to; k++) replace(k);
+    if (to > o.size - kLastSampleBytes) replace(count - 1);
+}
+
 void Executor::patch_overlay(std::map<uint64_t, Overlay>::iterator it, uint64_t address, uint64_t size) {
     Overlay& o = it->second;
     const uint64_t start = it->first;
@@ -10642,7 +10688,7 @@ void Executor::patch_overlay(std::map<uint64_t, Overlay>::iterator it, uint64_t 
         if (auto w = wb_state_.find(start); w != wb_state_.end() && w->second.base.size() == o.size)
             memcpy(w->second.base.data() + (address - start), reinterpret_cast<const void*>(address), size);
         delivered_hash_.erase(start);
-        o.cpu_hash = range_hash(reinterpret_cast<const uint8_t*>(start), o.size);
+        rehash_samples(start, o, address, size);
     }
     o.checked = submit_index_;
     if (vigilar_nan_) {  // DEPURACIÓN
