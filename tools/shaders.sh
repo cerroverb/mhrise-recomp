@@ -27,7 +27,7 @@ trap 'rm -f "$TMP" "$DIR"/*.spv "$DIR"/*.err' EXIT
   for src in "$DIR"/*.comp; do
     name=$(basename "$src" .comp)
     echo "#define HAVE_${name}_SPV 1"
-    if "$GLSLC" -O --target-env=vulkan1.1 -I "$FSR" "$src" -o "$DIR/$name.spv" 2> "$DIR/$name.err"; then
+    if "$GLSLC" -O --target-env=vulkan1.1 -I "$FSR" -I "$DIR" "$src" -o "$DIR/$name.spv" 2> "$DIR/$name.err"; then
       echo "inline constexpr uint32_t k_${name}_spv[] = {"
       python3 -c "import struct,sys; d=open('$DIR/$name.spv','rb').read(); w=struct.unpack('<%dI'%(len(d)//4),d); print(','.join('0x%08x'%x for x in w))"
       echo "};"
