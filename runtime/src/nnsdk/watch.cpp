@@ -124,14 +124,25 @@ uint64_t* stamp_of(uintptr_t a, uintptr_t* end = nullptr) {
     return nullptr;
 }
 
+void set_stamp(uint64_t* stamp, uint64_t tick) { __atomic_store_n(stamp, tick, __ATOMIC_RELEASE); }
+
+// Whether no block of the range was touched since that tick, without the lock
+bool unwritten_since(uintptr_t address, size_t size, uint64_t tick) {
+    for (uintptr_t a = address, end; a < address + size; a = end) {
+        const uint64_t* stamp = stamp_of(a, &end);
+        if (!stamp || __atomic_load_n(stamp, __ATOMIC_ACQUIRE) > tick) return false;
+    }
+    return true;
+}
+
 // (under g_lock) Heap page h changed: its block, and those of the pool addresses that see it.
 void touched(int64_t h) {
     const uint64_t t = ++g_tick;
-    g_stamps[static_cast<uintptr_t>(h) * kPage / kBlock] = t;
+    set_stamp(g_stamps + static_cast<uintptr_t>(h) * kPage / kBlock, t);
     if (!(g_state[h].load(std::memory_order_relaxed) & kAliased)) return;
     if (auto it = g_aliases->find(h); it != g_aliases->end())
         for (uintptr_t alias : it->second)
-            if (uint64_t* s = stamp_of(alias)) *s = t;
+            if (uint64_t* s = stamp_of(alias)) set_stamp(s, t);
 }
 
 uintptr_t heap_address(int64_t page) { return g_map + static_cast<uintptr_t>(page) * kPage; }
@@ -276,7 +287,7 @@ void virtual_mapped(uintptr_t address, size_t size, uintptr_t heap) {
             std::atomic<uint32_t>& slot = v.pages[(address + off - v.base) / kPage];
             if (const uint32_t old = slot.load(std::memory_order_relaxed)) unalias(static_cast<int64_t>(old) - 1, address + off);
             slot.store(h >= 0 ? static_cast<uint32_t>(h + 1) : 0, std::memory_order_relaxed);
-            v.stamps[(address + off - v.base) / kBlock] = ++g_tick;  // (another page behind this address)
+            set_stamp(v.stamps + (address + off - v.base) / kBlock, ++g_tick);  // (another page behind this address)
             if (h < 0) continue;
             (*g_aliases)[h].push_back(address + off);
             const uint8_t s = g_state[h].load(std::memory_order_relaxed);
@@ -323,6 +334,10 @@ void collect(uintptr_t address, size_t size, std::vector<uint64_t>& keys, std::v
     const bool known = keys.size() == n + 1;  // (the last one: the tick of that last look)
     if (!known) keys.assign(n + 1, ~0ull);
     const bool by_blocks = known && !NVN_FLAG("no_watch_blocks");
+    if (by_blocks && unwritten_since(address, size, keys[n])) {
+        g_passed.fetch_add(n, std::memory_order_relaxed);
+        return;
+    }
     size_t passed = 0;
     // Direcciones que cerrar: las del rango y, aparte, las del heap que un pool virtual ve en él. Antes iban en una sola
     // lista, alternadas (página del pool, su página del heap, la siguiente del pool…), y add_run nunca juntaba nada: un
