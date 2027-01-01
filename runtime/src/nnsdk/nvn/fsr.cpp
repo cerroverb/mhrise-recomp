@@ -47,7 +47,8 @@ public:
         if (failed_ || !src || (!hdr10 && (format != VK_FORMAT_R8G8B8A8_UNORM || NVN_FLAG("no_fsr")))) return false;
         if (!setup()) return false;
         const bool draws = hdr10 ? final_pass || draws_hdr10(frame) : frame && rcas_draw_.pipeline && !NVN_FLAG("no_fsr_draw");
-        const bool scales = !hdr10;
+        const bool scales = !hdr10 && !(in.width == out.width && in.height == out.height && viewport.width == out.width &&
+                                        viewport.height == out.height && !NVN_FLAG("fsr_same_size"));
         if ((!draws || scales) && !images(out, format)) return false;
 
         // Lo de antes en la cola (el frame del juego, el FSR del frame anterior que leía estas imágenes) antes que esto.
