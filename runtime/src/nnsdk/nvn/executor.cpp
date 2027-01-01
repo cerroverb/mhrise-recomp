@@ -8382,6 +8382,7 @@ void Executor::draw(const cmd::Draw& in) {
         if (!st_.stages[s]) continue;
         const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * s;
         for (const Resource& r : st_.stages[s]->shader.resources) {
+            if (!nvnshader::is_buffer(r)) break;
             if (r.kind != Resource::StorageBuffer || r.is_written || r.cbuf_index != 0 || r.cbuf_offset < base ||
                 r.cbuf_offset >= base + 16 * kMaxStorage)
                 continue;
@@ -8687,7 +8688,7 @@ void Executor::draw(const cmd::Draw& in) {
     for (int s = 0; s < kStages; s++) {
         if (!st_.stages[s]) continue;
         for (const Resource& r : st_.stages[s]->shader.resources) {
-            if (r.kind != Resource::UniformBuffer && r.kind != Resource::StorageBuffer) continue;
+            if (!nvnshader::is_buffer(r)) break;
             BufferRange range{};
             const void* src = nullptr;
             if (r.kind == Resource::StorageBuffer) {
@@ -8869,7 +8870,7 @@ void Executor::draw(const cmd::Draw& in) {
             for (const ProgramStage* stage : st_.stages) {
                 if (!stage) continue;
                 for (const Resource& r : stage->shader.resources) {
-                    if (r.kind != Resource::UniformBuffer && r.kind != Resource::StorageBuffer) continue;
+                    if (!nvnshader::is_buffer(r)) break;
                     const auto type = r.kind == Resource::UniformBuffer
                         ? (dynamic ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
                         : (dynamic ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
@@ -10168,6 +10169,7 @@ void Executor::prepare_draw_overlays() {
         if (!st_.stages[s]) continue;
         const uint32_t base = kGraphicsStorageBase + kGraphicsStorageStride * s;
         for (const Resource& r : st_.stages[s]->shader.resources) {
+            if (!nvnshader::is_buffer(r)) break;
             if (r.kind != Resource::StorageBuffer || r.cbuf_index != 0 || r.cbuf_offset < base ||
                 r.cbuf_offset >= base + 16 * kMaxStorage)
                 continue;

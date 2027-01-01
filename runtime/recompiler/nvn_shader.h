@@ -38,6 +38,9 @@ struct Resource {
     uint32_t set = 0;
 };
 
+// A uniform or storage buffer. They come before every other resource of a shader (list_resources).
+inline bool is_buffer(const Resource& r) { return r.kind == Resource::UniformBuffer || r.kind == Resource::StorageBuffer; }
+
 constexpr uint32_t kBindlessSet = 1;
 constexpr uint32_t kBindlessPerStage = 16;  // bindings del set 1 por etapa: etapa · 16 + j
 
