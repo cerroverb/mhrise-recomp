@@ -2424,7 +2424,7 @@ private:
     // After a command wrote [address, address + size) in the overlay's range: its hash, from the samples there alone. MH Rise
     // writes a few hundred bytes into two overlays of 10 MB several times a frame
     void rehash_samples(uint64_t start, Overlay& o, uint64_t address, uint64_t size);
-    bool rehash_samples_ = true;  // no_rehash_samples (read_flags)
+    bool rehash_samples_ = true, check_overlays_once_ = true;  // no_rehash_samples, no_overlay_check_once (read_flags)
     // La CPU (un comando) escribe [address, address+size) y no cae entero en un overlay: antes de escribir, los que toca,
     // con lo de la GPU y aún al día (sus direcciones); después, cpu_wrote_partial les copia la parte escrita y conserva el
     // resto de lo de la GPU (antes se tiraban enteros). Los demás que toca, fuera, como antes: la CPU ya los había
@@ -3840,6 +3840,7 @@ void Executor::read_flags() {
     overlay_front_on_ = !NVN_FLAG("no_overlay_front");
     mirror_front_on_ = !NVN_FLAG("no_mirror_front");
     rehash_samples_ = !NVN_FLAG("no_rehash_samples");
+    check_overlays_once_ = !NVN_FLAG("no_overlay_check_once");
     buffer_cache_.fast_scan = !NVN_FLAG("no_fast_index_scan");
     memo_pipeline_ = !NVN_FLAG("no_pipeline_memo");
     fast_bindless_ = !NVN_FLAG("no_fast_bindless");
@@ -10634,7 +10635,9 @@ std::map<uint64_t, Executor::Overlay>::iterator Executor::overlay_containing(uin
     --it;
     Overlay& o = it->second;
     if (address + size > it->first + o.size || !o.buffer) return overlays_.end();
+    if (check_overlays_once_ && o.checked == submit_index_) return it;
     if (!overlay_unchanged(it->first, o)) return overlays_.end();  // la CPU ya lo había reescrito: fuera, como antes
+    o.checked = submit_index_;
     return it;
 }
 
