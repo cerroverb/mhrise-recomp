@@ -769,19 +769,22 @@ public:
         uint64_t hash = 0, checked = 0;
         uint32_t changes = 0, min_index = 0, max_index = 0;  // índices: el menor y el mayor (sin el de reinicio)
         bool dynamic = false;
-        // <datos>/watch_vertices: revisiones seguidas sin cambios; pasadas kWatchAfter (y de más de kWatchMin), sus
+        // Con la vigilancia, revisiones seguidas sin cambios; pasadas kWatchAfter (y de más de kWatchMin), sus
         // páginas se vigilan (nnsdk/watch.h) y la revisión de cada envío es mirar si alguna se escribió, sin huella.
         uint8_t stable = 0;
+        uint8_t written = 0;  // checks that found one of its pages written
         bool watched = false;
         std::vector<uint64_t> watch_keys;
     };
-    // Vigilancia (en vivo, con watch_vertices; apagada por defecto): las mallas estáticas se revisaban con su huella en
+    // Vigilancia (en vivo; no_watch_vertices la apaga): las mallas estáticas se revisaban con su huella en
     // cada frame (los streams enteros de los multi-draw: ~750 rangos y 4 MB muestreados por frame en Kamura); vigiladas,
     // la revisión es recorrer sus claves de página. Solo lo grande (lo pequeño se mira entero y barato) y lo que ya se vio
-    // igual dos veces (lo dinámico nunca llega: cada escritura de la CPU sería un SIGSEGV y un mprotect).
+    // igual kWatchAfter veces (lo dinámico nunca llega: cada escritura de la CPU sería un SIGSEGV y un mprotect).
     static constexpr size_t kWatchMin = 16 * 1024;
-    static constexpr uint8_t kWatchAfter = 2;
-    bool watch = false;
+    static constexpr uint8_t kWatchAfter = 8;
+    static constexpr uint8_t kWatchHits = 4;  // no longer watched: it shares its pages with something the CPU writes
+    static constexpr int kWatchStarts = 8;  // in a submit at most: closing the pages is a system call each time
+    bool watch = true;
     // RAM: el Adreno no tiene memoria propia. Tiene que caber lo que se dibuja en un frame: con 128 MB, en la
     // fábrica se vaciaba decenas de veces por frame (todo se volvía a copiar: 1 fps).
     static constexpr VkDeviceSize kArenaLimit = 384ull << 20;  // sin generaciones
@@ -809,6 +812,7 @@ public:
         Entry& e = entry(address, (uint64_t{static_cast<uint32_t>(index_type + 1)} << 56) | size);
         if (e.dynamic) return nullptr;
         if (e.buffer && e.checked == submit) return &e;
+        bool fresh = false;  // the print made here: ahead's may be from before the pages were closed
         if (e.buffer && e.watched && watch) {  // vigilada: sin páginas escritas desde la última revisión, sigue igual
             watch_runs_.clear();
             nnsdk::watch::collect(address, size, e.watch_keys, &watch_runs_);
@@ -817,17 +821,19 @@ public:
                 if (prof) prof->watched++;
                 return &e;
             }
-        } else if (e.buffer && !e.watched && watch && e.stable >= kWatchAfter && size > kWatchMin &&
+            fresh = true;
+            e.written++;
+        } else if (e.buffer && !e.watched && watch && e.stable >= kWatchAfter && e.written < kWatchHits && size > kWatchMin && may_start(submit) &&
                    nnsdk::watch::watchable(address, size)) {
             // Se empieza a vigilar ANTES de la huella de abajo: lo que la CPU escriba desde aquí salta, y lo de antes lo ve
             // la huella. (Al revés, una escritura entre la huella y el primer collect no se vería nunca.)
             e.watch_keys.clear();
             nnsdk::watch::collect(address, size, e.watch_keys, nullptr);
-            e.watched = true;
+            e.watched = fresh = true;
         }
         const auto* src = reinterpret_cast<const uint8_t*>(address);
         const auto hash_t0 = prof ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        uint64_t h = ahead.print(src, size, range_hash);
+        const uint64_t h = fresh ? range_hash(src, size) : ahead.print(src, size, range_hash);
         if (prof) {
             prof->hashes++;
             prof->hash_bytes += size;
@@ -836,6 +842,7 @@ public:
         e.checked = submit;
         if (e.buffer && h == e.hash) {
             if (e.stable < 255) e.stable++;
+            if (e.written >= kWatchHits) e.watched = false;
             return &e;
         }
         e.stable = 0;
@@ -958,6 +965,12 @@ public:
     bool front = true;
 
 private:
+    uint64_t watch_submit_ = 0;
+    int watch_starts_ = 0;
+    bool may_start(uint64_t submit) {
+        if (watch_submit_ != submit) watch_submit_ = submit, watch_starts_ = 0;
+        return watch_starts_++ < kWatchStarts;
+    }
     std::vector<std::pair<size_t, size_t>> watch_runs_;  // de collect (sin reservas por revisión)
     struct Generation {
         Staging arena;
@@ -3859,7 +3872,7 @@ void Executor::read_flags() {
     skip_set1_ = !NVN_FLAG("no_skip_set1");
     skip_set0_ = !NVN_FLAG("no_skip_set0");
     memo_layout_ = !NVN_FLAG("no_layout_memo");
-    buffer_cache_.watch = NVN_FLAG("watch_vertices");
+    buffer_cache_.watch = !NVN_FLAG("no_watch_vertices");
     buffer_cache_.front = !NVN_FLAG("no_vertex_front");
     watch_overlays_ = !NVN_FLAG("no_watch_overlays");
     overlay_front_on_ = !NVN_FLAG("no_overlay_front");

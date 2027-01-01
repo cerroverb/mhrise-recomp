@@ -100,6 +100,7 @@ generation and Performance. Frame generation there needs `lsfg` on when the game
 | `no_watch_blocks` | The check of watched memory passes by 256 KB blocks with no write since its last look. With this switch it goes over every 4 KB page each time, as before. |
 | `no_rehash_samples` | When a command writes into part of a buffer the GPU also wrote, only the hash samples in that part are made again. With this switch all of the buffer's are, as before. Live. |
 | `no_overlay_check_once` | Before such a write, the buffer is checked for changes made by the CPU once per submit. With this switch it is checked at every write, as before. Live. |
+| `no_watch_vertices` | Vertex and index data over 16 KB that stays the same is not hashed again until one of its pages is written. With this switch it is hashed in every submit, as before. Live. |
 | `no_watch_prints` | A texture over 64 KB whose memory stays the same is not hashed again until one of its pages is written. With this switch it is hashed in every frame, as before. Live. |
 | `no_watch_samples` | A large buffer the GPU wrote, and into which commands write small parts, is checked for changes made by the CPU only in the pages written since the last check. With this switch all of it is hashed in every submit, as before. Live, but turned off again it only counts for buffers made later. |
 | `no_keep_copies` | When a command copies or clears a buffer, only the copies of that memory made for the GPU in this submit are made again. With this switch all of them are, as before. Live. |
