@@ -416,15 +416,17 @@ struct BaseResolution {
     int lines;
 };
 BaseResolution base_resolution() {
-    if (NVN_FLAG("resolution_720")) return {1.33334f, 720};
-    if (NVN_FLAG("resolution_648")) return {1.20001f, 648};
-    if (NVN_FLAG("resolution_576")) return {1.06668f, 576};
+    // The rate multiplies the game's own share of the output, 0.75 in handheld mode and 0.7 docked
+    const float share = nnsdk::docked() ? 0.75f / 0.7f : 1.0f;
+    if (NVN_FLAG("resolution_720")) return {1.33334f * share, 720};
+    if (NVN_FLAG("resolution_648")) return {1.20001f * share, 648};
+    if (NVN_FLAG("resolution_576")) return {1.06668f * share, 576};
     // Lower than the game's: for weak GPUs (the dynamic resolution still steps down from there, never under 0.2,
     // which the game uses while loading)
-    if (NVN_FLAG("resolution_480")) return {0.88890f, 480};
-    if (NVN_FLAG("resolution_432")) return {0.80001f, 432};
-    if (NVN_FLAG("resolution_360")) return {0.66668f, 360};
-    if (NVN_FLAG("resolution_240")) return {0.44445f, 240};
+    if (NVN_FLAG("resolution_480")) return {0.88890f * share, 480};
+    if (NVN_FLAG("resolution_432")) return {0.80001f * share, 432};
+    if (NVN_FLAG("resolution_360")) return {0.66668f * share, 360};
+    if (NVN_FLAG("resolution_240")) return {0.44445f * share, 240};
     return {1.0f, 540};
 }
 
