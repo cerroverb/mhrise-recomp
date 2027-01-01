@@ -1256,6 +1256,14 @@ private:
     }
     // Compare written pages' subresources to their last recorded upload.
     bool collect_texture_writes(Texture& t);
+    // A texture whose sampled print stays the same: whether none of its pages was written since the last one (starts
+    // watching them if need be)
+    bool print_unwritten(Texture& t);
+    static constexpr uint8_t kPrintWatchAfter = 8, kPrintWatchHits = 8;
+    static constexpr size_t kPrintWatchMin = 64 * 1024;
+    bool watch_prints_ = true;  // no_watch_prints (read_flags)
+    uint64_t print_watch_frame_ = ~0ull;  // when the last one started to be watched
+    std::vector<std::pair<size_t, size_t>> print_runs_;
     bool watch_textures_ = true;  // interruptor no_texture_watch (read_flags): las de antes, por la huella muestreada
     uint64_t prof_audit_changes_ = 0, prof_watched_textures_ = 0;
     uint64_t prof_full_hash_bytes_ = 0;  // perfil: bytes por los que pasó full_hash (~0,2 ms por MB en la Flip)
@@ -3860,6 +3868,7 @@ void Executor::read_flags() {
     check_overlays_once_ = !NVN_FLAG("no_overlay_check_once");
     keep_copies_ = !NVN_FLAG("no_keep_copies");
     watch_samples_ = !NVN_FLAG("no_watch_samples");
+    watch_prints_ = !NVN_FLAG("no_watch_prints");
     buffer_cache_.fast_scan = !NVN_FLAG("no_fast_index_scan");
     memo_pipeline_ = !NVN_FLAG("no_pipeline_memo");
     fast_bindless_ = !NVN_FLAG("no_fast_bindless");
@@ -5176,13 +5185,40 @@ bool Executor::cpu_texture_changed(Texture& t) {
         else if (frame_ < t.full_check_until) expect_full_check(t);
         return changed;
     }
-    if (!prof_timing_) return hash_ahead_.print(t.storage, t.layout.total_size(), content_hash) != t.content_hash;
-    const auto t0 = std::chrono::steady_clock::now();
+    if (print_unwritten(t)) return false;
+    const auto t0 = prof_now();
     const bool changed = hash_ahead_.print(t.storage, t.layout.total_size(), content_hash) != t.content_hash;
-    fine_.tex_hashes++;
-    fine_.tex_hash_bytes += t.layout.total_size();
-    fine_.tex_hash_ns += ns_since(t0);
+    if (prof_timing_) {
+        fine_.tex_hashes++;
+        fine_.tex_hash_bytes += t.layout.total_size();
+        fine_.tex_hash_ns += ns_since(t0);
+    }
+    if (changed) t.print_same = 0;
+    else if (t.print_same < kPrintWatchAfter) t.print_same++;
     return changed;
+}
+
+bool Executor::print_unwritten(Texture& t) {
+    const size_t size = t.layout.total_size();
+    const auto address = reinterpret_cast<uintptr_t>(t.storage);
+    if (!watch_prints_ || t.print_same < kPrintWatchAfter || t.print_written >= kPrintWatchHits) return false;
+    print_runs_.clear();
+    if (!t.print_watched) {
+        if (size <= kPrintWatchMin || !nnsdk::watch::watchable(address, size) || print_watch_frame_ == frame_) return false;
+        print_watch_frame_ = frame_;  // (one a frame: closing its pages is a system call)
+        t.print_keys.clear();
+        nnsdk::watch::collect(address, size, t.print_keys, nullptr);
+        t.print_watched = true;
+    } else {
+        nnsdk::watch::collect(address, size, t.print_keys, &print_runs_);
+        if (print_runs_.empty()) return true;
+        t.print_written++;
+    }
+    // Made here and not by hash_ahead_, whose print may be from before the pages were closed
+    if (content_hash(t.storage, size) == t.content_hash) return true;
+    t.print_watched = false;
+    t.print_same = 0;
+    return false;
 }
 
 VkImageView Executor::view(Texture& t, const TextureViewDesc& v, ViewUse use, ImageViewSpec* result) {

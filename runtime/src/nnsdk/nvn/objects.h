@@ -176,6 +176,11 @@ struct Texture {
     bool no_watch = false;
     uint8_t watch_rewrites = 0;  // cambios seguidos con más de media textura escrita
     std::vector<uint64_t> watch_keys;
+    // The others: once the sampled print has stayed the same, it is not made again until one of their pages is written
+    // (Executor::print_unwritten)
+    bool print_watched = false;
+    uint8_t print_same = 0, print_written = 0;  // checks with the same print, checks that found a page written
+    std::vector<uint64_t> print_keys;
     uint64_t watch_submit = ~uint64_t{0};
     uint64_t view_memo_serial = 0;
     TextureViewDesc view_memo_desc{};
