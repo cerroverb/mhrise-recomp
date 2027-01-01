@@ -4247,7 +4247,8 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
     // formato de profundidad/stencil es su propia clase de compatibilidad: sin MUTABLE no se pierde ninguna vista
     // válida. Las de color sí se reinterpretan (NVN lo permite y no sabemos con qué formatos), y las comprimidas no
     // llevan UBWC: esas se quedan como estaban.
-    t.mutable_format = !(depth && opt_.ubwc);
+    // The HDR picture's views all have its own format (view_format)
+    t.mutable_format = !((depth || (t.hdr_picture && !extended_usage && !NVN_FLAG("no_color_ubwc"))) && opt_.ubwc);
     if (t.mutable_format) ii.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
     std::vector<VkFormat> view_formats;
     if (!depth && !t.hdr_picture && opt_.ubwc && c->image_format_list && !NVN_FLAG("no_color_ubwc"))
