@@ -373,8 +373,10 @@ public:
             const Sent& s = sent_[past[k].presentID % kRing];
             if (s.id != past[k].presentID || !s.times.input) continue;
             const int64_t shown = static_cast<int64_t>(past[k].actualPresentTime), input = s.times.input;
+            // gamescope: the margin counts from the moment it has the finished picture
+            const int64_t finished = static_cast<int64_t>(past[k].earliestPresentTime - past[k].presentMargin);
             const int64_t at[kSteps] = {s.times.begun, s.times.first_list, s.times.handed_over, s.times.replay,
-                                        s.times.gpu, s.presented, shown};
+                                        s.times.gpu, s.presented, finished, shown};
             for (int step = 0; step < kSteps; step++) sum_ns_[step] += at[step] - input;
             worst_ns_ = std::max(worst_ns_, shown - input), frames_++;
         }
@@ -383,15 +385,15 @@ public:
         auto ms = [&](int step) { return sum_ns_[step] / 1e6 / frames_; };
         if (frames_)
             NVN_LOG("latency: controller read to screen %.1f ms (worst %.1f, %d frames). From the read: game frame begun %.1f, "
-                    "first list %.1f, last %.1f; replay begun %.1f, first GPU work %.1f, presented %.1f\n",
-                    ms(6), worst_ns_ / 1e6, frames_, ms(0), ms(1), ms(2), ms(3), ms(4), ms(5));
+                    "first list %.1f, last %.1f; replay begun %.1f, first GPU work %.1f, presented %.1f, GPU finished %.1f\n",
+                    ms(7), worst_ns_ / 1e6, frames_, ms(0), ms(1), ms(2), ms(3), ms(4), ms(5), ms(6));
         logged_ns_ = now, worst_ns_ = 0, frames_ = 0;
         std::fill(std::begin(sum_ns_), std::end(sum_ns_), 0);
     }
 
 private:
     static constexpr uint32_t kRing = 64;
-    static constexpr int kSteps = 7;
+    static constexpr int kSteps = 8;
     struct Sent {
         uint32_t id = 0;
         nvn::Window::FrameTimes times;
