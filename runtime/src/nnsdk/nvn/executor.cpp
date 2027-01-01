@@ -8534,8 +8534,11 @@ void Executor::draw(const cmd::Draw& in) {
             if (merge_targets(&merged)) attachments = merged;
         }
     }
+    const bool keeps_depth = !draw_attachment_access(0, 0, st_.depth_stencil, st_.stencil_mask).ds_writes &&
+                             !NVN_FLAG("no_depth_in_place");
     for (BoundImage& b : textures) {
         if (!b.tex || (b.r->kind != Resource::Texture && b.r->is_written) || !b.tex->image) continue;
+        if (keeps_depth && b.tex == attachments.depth) continue;  // read by the test and the shader, written by neither
         b.tex = sample_source(*b.tex, b.view, b.r->kind == Resource::Image ? ViewUse::Storage : ViewUse::Sampled, attachments);
         if (!b.tex) { skip_draw(8); return; }
     }
