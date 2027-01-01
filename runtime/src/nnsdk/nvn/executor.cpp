@@ -4226,6 +4226,13 @@ bool Executor::ensure_image(Texture& t, VkCommandBuffer cmd) {
     // llevan UBWC: esas se quedan como estaban.
     t.mutable_format = !(depth && opt_.ubwc);
     if (t.mutable_format) ii.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    std::vector<VkFormat> view_formats;
+    if (!depth && !t.hdr_picture && opt_.ubwc && c->image_format_list && !NVN_FLAG("no_color_ubwc"))
+        view_formats = compressible_view_formats(format);
+    VkImageFormatListCreateInfo format_list{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+    format_list.viewFormatCount = static_cast<uint32_t>(view_formats.size());
+    format_list.pViewFormats = view_formats.data();
+    if (!view_formats.empty()) ii.pNext = &format_list;
     if (extended_usage) ii.flags |= VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (VkResult r = vkCreateImage(c->device, &ii, nullptr, &t.image); r != VK_SUCCESS) {

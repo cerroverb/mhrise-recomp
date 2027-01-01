@@ -231,6 +231,9 @@ bool create(VkContext& c, bool system_driver) {
         } else if (strcmp(e.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0) {
             device_ext.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
             c.push_descriptor = true;
+        } else if (strcmp(e.extensionName, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME) == 0) {
+            device_ext.push_back(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
+            c.image_format_list = true;
         } else if (strcmp(e.extensionName, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME) == 0) {
             device_ext.push_back(VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME);
             draw_indirect_count = true;
@@ -445,7 +448,7 @@ bool create(VkContext& c, bool system_driver) {
     VkResult r = vkCreateDevice(c.gpu, &dci, nullptr, &c.device);
     if (r != VK_SUCCESS && device_ext.size() > 1) {  // sin las opcionales, antes que no arrancar
         NVN_LOG("vkCreateDevice con extensiones opcionales: %s; sin ellas\n", vk_result_name(r));
-        c.store_op_none = c.load_op_none = c.display_timing = c.push_descriptor = c.present_fences = false;
+        c.store_op_none = c.load_op_none = c.display_timing = c.push_descriptor = c.present_fences = c.image_format_list = false;
         c.vertex_input_dynamic_state = c.extended_dynamic_state = false;
         c.nonuniform_sampled = c.custom_border_color = c.filter_minmax = false;
         float16.shaderFloat16 = VK_FALSE;
