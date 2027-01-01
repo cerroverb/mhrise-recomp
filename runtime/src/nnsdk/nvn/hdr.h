@@ -21,6 +21,12 @@ constexpr float kDisplayPeakNits = 650;
 // MH Rise's sharpening upscale from the scene's resolution to 1080p, which clamps what it writes to 1
 constexpr uint64_t kUpscaleShader = 0x75cc74924ff2b1edull;
 
+// MH Rise's last pass, the finished picture to the window in sRGB: pow(srgb, gamma) * scale + offset from its brightness setting
+constexpr uint64_t kFinalShader = 0xcac367c73b6d69a9ull;
+struct Brightness {
+    float gamma, scale, offset;
+};
+
 // The clamps from 0 to 1 on what a shader stores keep only their 0. false if it stores nothing clamped
 bool keep_highlights(std::vector<uint32_t>& spirv);
 

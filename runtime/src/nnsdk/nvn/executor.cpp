@@ -1343,6 +1343,15 @@ private:
         Texture* storage_target = nullptr;
     };
     bool prepare_shader_image(const ProgramStage& ps, BoundImage& b);
+    // The game's last pass with <data>/hdr, left for the present, which draws it straight into the screen's image
+    struct FinalPass {
+        Texture* window = nullptr;
+        Texture* source = nullptr;
+        TextureViewDesc view{};
+        hdr::Brightness brightness{};
+    } final_pass_;
+    bool final_pass_fits_ = false;  // the last picture was drawn at the window's own size (blit)
+    bool leave_final_pass(const cmd::Draw& d, const std::vector<BoundImage>& textures);
     void publish_storage_writes(const std::vector<BoundImage>& bindings, const char* reason);
     VkImageView dummy_view(uint32_t texture_type, ViewUse use = ViewUse::Sampled);
     void log_sampler_once(uint32_t id, const Sampler* smp, const char* why);  // DEPURACIÓN (registro)
@@ -3457,6 +3466,7 @@ void Executor::retire_texture(Texture& t) {
     }
     astc_waiting_.erase(&t);  // (an encode still away for it is dropped when it's back)
     t.astc_pending.clear();
+    if (final_pass_.window == &t || final_pass_.source == &t) final_pass_ = {};
     std::erase(frame_targets_, &t);
     std::erase(frame_uploads_, &t);
     std::erase(linear_written_, &t);
@@ -5871,6 +5881,7 @@ bool Executor::ensure_render_pass(bool full_area, const cmd::SetRenderTargets* p
     for (uint32_t i = 0; i < n; i++) {
         Texture* t = targets[i];
         if (!t) continue;
+        if (t == final_pass_.window) final_pass_ = {};
         if (t->rt_frame != frame_) {
             t->rt_recurring = t->rt_frame && frame_ - t->rt_frame <= 2;
             t->rt_frame = frame_;
@@ -8108,6 +8119,39 @@ Staging::Alloc Executor::graphics_c0(VkDeviceSize size, VkDeviceSize alignment) 
     return alloc;
 }
 
+bool Executor::leave_final_pass(const cmd::Draw& d, const std::vector<BoundImage>& textures) {
+    const ProgramStage* fs = st_.stages[static_cast<int>(Stage::Fragment)];
+    Texture* window = st_.rt.colors[0];
+    if (!final_pass_fits_ || !fs || fs->print != hdr::kFinalShader || st_.rt.count != 1 || !window || !window->hdr_picture ||
+        textures.size() != 1 || d.index_type >= 0 || d.indirect || d.draw_count || d.count != 3)
+        return false;
+    Texture* source = textures[0].tex;
+    const int width = window->desc.width, height = window->desc.height;
+    if (!source || source->desc.width != width || source->desc.height != height) return false;
+    const VkViewport& vp = st_.viewport;
+    const VkRect2D& sc = st_.scissor;
+    if (vp.x != 0 || vp.y != 0 || vp.width != width || vp.height != height ||
+        (st_.scissor_set && (sc.offset.x > 0 || sc.offset.y > 0 || int64_t{sc.offset.x} + sc.extent.width < width ||
+                             int64_t{sc.offset.y} + sc.extent.height < height)))
+        return false;
+    if ((st_.masks.masks & 15) != 15 || (st_.color.blend_enable & 1)) return false;
+    const BufferRange& settings = st_.bindings[static_cast<int>(Stage::Fragment)].uniforms[0];
+    float curve[2], values[4];
+    if (fs->constants_size < sizeof curve || settings.size < sizeof values) return false;
+    memcpy(curve, reinterpret_cast<const void*>(fs->constants), sizeof curve);
+    if (curve[0] != 0.0031308f || curve[1] != 1.055f) return false;
+    memcpy(values, reinterpret_cast<const void*>(settings.address), sizeof values);
+    std::erase_if(pending_clears_, [&](const PendingClear& p) { return p.texture == window; });
+    final_pass_ = {window, source, textures[0].view, {values[0], values[3], values[1]}};
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        NVN_LOG("hdr: the game's last pass is drawn with the present (gamma %.3f, scale %.3f, offset %.3f)\n", values[0], values[3],
+                values[1]);
+    }
+    return true;
+}
+
 void Executor::draw(const cmd::Draw& in) {
     if (!st_.render_enabled) {
         if (frame_ == trace_frame_) prof_disabled_draws_++;
@@ -8462,6 +8506,7 @@ void Executor::draw(const cmd::Draw& in) {
             begin();
             tex = nullptr;
         }
+    if (leave_final_pass(d, textures)) return;
     // Overlays de lo que escribe el draw (y de los SSBO que lee y caen solo en parte en lo de la GPU), unidos antes del
     // pase: dentro, make_overlay no puede copiar nada en la GPU.
     prepare_draw_overlays();
@@ -11230,6 +11275,13 @@ PicturePath Executor::blit(Texture& t, const VkRect2D& crop, VkImage dst, VkForm
     const bool whole = crop.offset.x == 0 && crop.offset.y == 0;
     const VkImageView fsr_view =
         whole && (fsr_ok || format == fsr::kHdr10Format) ? view(t, {}, ViewUse::Sampled) : VK_NULL_HANDLE;
+    const VkExtent2D shown = picture_rect(extent).extent;
+    final_pass_fits_ = format == fsr::kHdr10Format && fsr::draws_hdr10(frame) && whole && crop.extent.width == size.width &&
+                       crop.extent.height == size.height && shown.width == size.width && shown.height == size.height &&
+                       !NVN_FLAG("no_hdr_final") && !NVN_FLAG("async_present");
+    if (final_pass_.window == &t)
+        return compose_picture(cmd, final_pass_.source->image, view(*final_pass_.source, final_pass_.view, ViewUse::Sampled), size,
+                               crop, dst, format, extent, frame, &final_pass_.brightness);
     return compose_picture(cmd, t.image, fsr_view, size, crop, dst, format, extent, frame);
 }
 

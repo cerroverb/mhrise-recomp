@@ -42,11 +42,11 @@ public:
         extent_ = {};
     }
     bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D in, VkExtent2D viewport, VkImage dst, VkFormat format,
-                VkExtent2D out, VkOffset2D at, VkFramebuffer frame) {
+                VkExtent2D out, VkOffset2D at, VkFramebuffer frame, const hdr::Brightness* final_pass) {
         const bool hdr10 = format == kHdr10Format;
         if (failed_ || !src || (!hdr10 && (format != VK_FORMAT_R8G8B8A8_UNORM || NVN_FLAG("no_fsr")))) return false;
         if (!setup()) return false;
-        const bool draws = hdr10 && frame && hdr10_draw_.pipeline && !NVN_FLAG("no_hdr_draw");
+        const bool draws = hdr10 && (final_pass || draws_hdr10(frame));
         if (!draws && !images(out, format)) return false;
 
         // Lo de antes en la cola (el frame del juego, el FSR del frame anterior que leía estas imágenes) antes que esto.
@@ -58,11 +58,12 @@ public:
                              nullptr, 0, nullptr);
 
         if (hdr10) {
-            const float constants[6] = {float(viewport.width) / in.width / out.width,
+            float constants[11] = {float(viewport.width) / in.width / out.width,
                                         float(viewport.height) / in.height / out.height, white_nits(), 0,
                                         float(at.x), float(at.y)};
             if (draws) {
-                draw(cmd, hdr10_draw_, src, frame, constants, sizeof constants, {at, out});
+                if (final_pass) memcpy(constants + 8, final_pass, sizeof *final_pass);
+                draw(cmd, final_pass ? hdr10_final_ : hdr10_draw_, src, frame, constants, sizeof constants, {at, out});
                 return true;
             }
             dispatch(cmd, hdr10_, src, out_.view, constants, sizeof constants, out);
@@ -97,6 +98,8 @@ public:
         copy_out(cmd, dst, out, at);
         return true;
     }
+
+    bool draws_hdr10(VkFramebuffer frame) const { return frame && hdr10_draw_.pipeline && !NVN_FLAG("no_hdr_draw"); }
 
 private:
     void copy_out(VkCommandBuffer cmd, VkImage dst, VkExtent2D out, VkOffset2D at) {
@@ -170,7 +173,8 @@ private:
             return fail("no se crearon sus pipelines");
         NVN_LOG("fsr: listo (EASU + RCAS, %s)\n", half ? "FP16" : "FP32");
         if (hdr::wanted() && !pipeline(hdr10_, k_hdr10_spv, sizeof k_hdr10_spv)) return fail("no HDR10 pipeline");
-        if (hdr::wanted() && !draw_pipeline(hdr10_draw_, k_hdr10_draw_spv, sizeof k_hdr10_draw_spv, kHdr10Format))
+        if (hdr::wanted() && !(draw_pipeline(hdr10_final_, k_hdr10_final_spv, sizeof k_hdr10_final_spv, kHdr10Format) &&
+                               draw_pipeline(hdr10_draw_, k_hdr10_draw_spv, sizeof k_hdr10_draw_spv, kHdr10Format)))
             NVN_LOG("hdr10: no pipeline to draw with; computed and copied\n");
         if (!pipeline(fxaa_, k_fxaa_spv, sizeof k_fxaa_spv)) NVN_LOG("fxaa: its pipeline could not be made; off\n");
         return true;
@@ -379,7 +383,7 @@ private:
     VkSampler sampler_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
-    Pass easu_, rcas_, fxaa_, hdr10_, hdr10_draw_;
+    Pass easu_, rcas_, fxaa_, hdr10_, hdr10_draw_, hdr10_final_;
     Image mid_, out_, aa_;
     VkExtent2D extent_{}, aa_extent_{};
     VkFormat format_ = VK_FORMAT_UNDEFINED;
@@ -398,11 +402,14 @@ float white_nits() {
     return 203;
 }
 
+bool draws_hdr10(VkFramebuffer frame) { return g_fsr.draws_hdr10(frame); }
+
 void release_if_resized(VkExtent2D output, VkFormat format) { g_fsr.release_if_resized(output, format); }
 
 bool record(VkCommandBuffer cmd, VkImageView src, VkExtent2D src_extent, VkExtent2D viewport, VkImage dst,
-            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset, VkFramebuffer frame) {
-    return g_fsr.record(cmd, src, src_extent, viewport, dst, dst_format, dst_extent, dst_offset, frame);
+            VkFormat dst_format, VkExtent2D dst_extent, VkOffset2D dst_offset, VkFramebuffer frame,
+            const hdr::Brightness* final_pass) {
+    return g_fsr.record(cmd, src, src_extent, viewport, dst, dst_format, dst_extent, dst_offset, frame, final_pass);
 }
 
 }  // namespace nvn::fsr

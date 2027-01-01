@@ -71,7 +71,7 @@ VkRenderPass present_pass(VkFormat format, VkAttachmentLoadOp load) {
 }
 
 PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr_view, VkExtent2D size, VkRect2D crop,
-                     VkImage target, VkFormat format, VkExtent2D extent, VkFramebuffer frame) {
+                     VkImage target, VkFormat format, VkExtent2D extent, VkFramebuffer frame, const hdr::Brightness* final_pass) {
     const auto out = picture_rect(extent);
     constexpr VkImageSubresourceRange color{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (out.extent.width != extent.width || out.extent.height != extent.height) {
@@ -79,7 +79,7 @@ PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr
         vkCmdClearColorImage(cmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &color);
         order_present_writes(cmd, target);
     }
-    if (fsr_view && fsr::record(cmd, fsr_view, size, crop.extent, target, format, out.extent, out.offset, frame))
+    if (fsr_view && fsr::record(cmd, fsr_view, size, crop.extent, target, format, out.extent, out.offset, frame, final_pass))
         return PicturePath::Fsr;
     if (format == fsr::kHdr10Format) return PicturePath::Clear;  // (a plain copy would come out far too bright)
     sync_image(cmd, source, color, prior_writes, transfer_read);

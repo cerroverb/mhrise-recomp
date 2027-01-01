@@ -1,4 +1,5 @@
 #pragma once
+#include "nnsdk/nvn/hdr.h"
 #include "nnsdk/nvn/vk.h"
 
 namespace nvn {
@@ -42,5 +43,6 @@ VkRect2D picture_rect(VkExtent2D screen);
 VkRect2D picture_crop(VkExtent2D source, VkRect2D requested);
 enum class PicturePath { Clear, Blit, Fsr };
 PicturePath compose_picture(VkCommandBuffer cmd, VkImage source, VkImageView fsr_view, VkExtent2D size, VkRect2D crop,
-                     VkImage target, VkFormat format, VkExtent2D extent, VkFramebuffer frame = VK_NULL_HANDLE);
+                     VkImage target, VkFormat format, VkExtent2D extent, VkFramebuffer frame = VK_NULL_HANDLE,
+                     const hdr::Brightness* final_pass = nullptr);
 } // namespace nvn
