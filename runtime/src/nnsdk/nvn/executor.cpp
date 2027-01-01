@@ -10801,7 +10801,8 @@ void Executor::dispatch(const cmd::Dispatch& v) {
         }
     }
 
-    std::vector<BoundImage> textures;
+    static std::vector<BoundImage> textures;  // (dispatch() doesn't nest)
+    textures.clear();
     AccessScope dispatch_access{VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0};
     for (const Resource& r : cs->shader.resources) {
         dispatch_access.access |= r.kind == Resource::UniformBuffer ? VK_ACCESS_UNIFORM_READ_BIT : VK_ACCESS_SHADER_READ_BIT;
@@ -10856,9 +10857,12 @@ void Executor::dispatch(const cmd::Dispatch& v) {
     std::vector<Writeback> writebacks;
     VkDescriptorSet set = descriptor_set(l.set);
     if (!set) return skipped("sin descriptor set");
-    std::vector<VkWriteDescriptorSet> writes;
-    std::vector<VkDescriptorBufferInfo> buffers;
-    std::vector<VkDescriptorImageInfo> images;
+    static std::vector<VkWriteDescriptorSet> writes;
+    static std::vector<VkDescriptorBufferInfo> buffers;
+    static std::vector<VkDescriptorImageInfo> images;
+    writes.clear();
+    buffers.clear();
+    images.clear();
     buffers.reserve(cs->shader.resources.size());
     images.reserve(cs->shader.resources.size());
     const VkPhysicalDeviceLimits& limits = vk()->props.limits;
