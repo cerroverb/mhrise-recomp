@@ -550,7 +550,8 @@ uintptr_t invoke_reference_method(lua_State *L, ReadFrame &f, uint32_t method,
   if ((flags & (0x10 | 0x40)) ||
       value_kind(db, owner(db, method)) != ValueKind::Reference ||
       value_kind(db, db.parameter_type(sig, 0)) != ValueKind::Void)
-    throw std::runtime_error("ByRef invocation requires a nonvirtual void instance method on a class");
+    throw std::runtime_error("ByRef invocation requires a nonvirtual void instance method on a class: " +
+                             db.full_name(owner(db, method)) + "." + db.prototype(method, owner(db, method)));
   for (size_t i = 0; i < args.size(); ++i) {
     auto type = db.parameter_type(sig, i + 1);
     auto modifier = db.parameter_modifier(sig, i + 1);
@@ -1292,6 +1293,30 @@ int invoke_descriptor(lua_State *L) {
   }
   return lua_error(L);
 }
+// The static fields of a type, nullptr until the game first uses it. The table sits where REFramework's
+// VM::update_pointers looks for it, before the VM's pointer to the TDB (+0x2e00)
+static const uint8_t *static_fields(ReadFrame &f, uint32_t type) {
+  struct Table {
+    const uint8_t *const *types;
+    uint32_t count;
+  };
+  auto vm = *reinterpret_cast<const uintptr_t *>(f.main.addr(f.addresses->vm));
+  const auto &table = *reinterpret_cast<const Table *>(vm + 0x2dc8);
+  if (table.count != f.db.types.size() / 72)
+    throw std::runtime_error("Static field table not found");
+  return table.types[type];
+}
+static int read_static_field(lua_State *L, ReadFrame &f, const Tdb::Field &field) {
+  auto *fields = static_fields(f, field.owner);
+  auto kind = value_kind(f.db, field.type);
+  if (!fields)
+    lua_pushnil(L);
+  else if (kind == ValueKind::Reference || kind == ValueKind::String)
+    read_box(L, f, *reinterpret_cast<const uintptr_t *>(fields + field.offset), field.type);
+  else
+    read_scalar(L, kind, {fields + field.offset, 64});  // (64: the largest, a matrix)
+  return 1;
+}
 static int descriptor_field(lua_State *L, bool write) {
   try {
     auto &f = live_frame(L);
@@ -1310,6 +1335,8 @@ static int descriptor_field(lua_State *L, bool write) {
                     slice(f.db.byte_pool, off, f.db.byte_pool.size() - off));
       return 1;
     }
+    if (field.flags & 0x10)
+      return read_static_field(L, f, field);
     auto o = object(L, 2);
     if (!isa(f.db, o.type, declaring))
       throw std::runtime_error("Incorrect field receiver");
