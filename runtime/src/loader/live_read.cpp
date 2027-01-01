@@ -130,7 +130,8 @@ enum class ValueKind {
   Mat4,
   Struct
 };
-ValueKind value_kind(Tdb &db, uint32_t id) {
+ValueKind value_kind(Tdb &db, uint32_t id);
+ValueKind find_value_kind(Tdb &db, uint32_t id) {
   auto name = db.full_name(id);
   if (name == "System.String")
     return ValueKind::String;
@@ -160,6 +161,13 @@ ValueKind value_kind(Tdb &db, uint32_t id) {
     if (name == type)
       return kind;
   return ValueKind::Struct;
+}
+ValueKind value_kind(Tdb &db, uint32_t id) {
+  static std::unordered_map<uint32_t, ValueKind> kinds;  // of the game's only Tdb
+  auto known = kinds.find(id);
+  if (known == kinds.end())
+    known = kinds.emplace(id, find_value_kind(db, id)).first;
+  return known->second;
 }
 std::span<uint8_t> boxed_payload(ReadFrame &f, uintptr_t obj, uint32_t id) {
   auto class_info = *reinterpret_cast<const uintptr_t *>(obj);
