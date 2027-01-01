@@ -959,7 +959,9 @@ void nvn::present(Window& w, int index) {
         // 16,7 ms le cuenta al juego como uno entero y lo aceleraría un poco.
         const auto early = std::chrono::milliseconds(period_ns > 20'000'000 ? 2 : 0);
         auto now = clock::now();
-        if (now < next - early) std::this_thread::sleep_until(next - early);
+        // The game's own limiter already keeps the rate: here a finished frame would only wait
+        const bool game_keeps_rate = game_fps > 0.0f && mailbox_wanted();
+        if (now < next - early && !game_keeps_rate) std::this_thread::sleep_until(next - early);
         next = std::max(next + period, clock::now() + period / 2);
     }
     capture_loading_present(w.swapchain ? t : nullptr, w.crop);
