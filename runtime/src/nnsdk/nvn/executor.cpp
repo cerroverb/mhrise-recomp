@@ -12441,7 +12441,8 @@ bool Executor::publish_virtual_pool(void* key, Texture* only, Visibility visibil
                 if (visibility == Visibility::Buffer && !t->buffer_overlap) continue;
                 const bool raw = t->buffer_overlap || __atomic_load_n(&t->raw_alias, __ATOMIC_ACQUIRE) ||
                                  (backing && __atomic_load_n(&backing->mapped_by_cpu, __ATOMIC_ACQUIRE));
-                if (!raw && (visibility == Visibility::Submission ||
+                // No fence copy: nothing of MH Rise reads it, and the executor would wait for the GPU in every frame
+                if (!raw && (visibility == Visibility::Submission || !NVN_FLAG("fence_readback") ||
                     (backing && !backing->has_cpu_backing(t->desc.offset, t->layout.total_size())))) continue;
             }
             published.emplace_back(pool->first, t);
