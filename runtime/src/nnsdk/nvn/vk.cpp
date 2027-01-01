@@ -8,7 +8,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <mutex>
 #include <vector>
 
 #include "nnsdk/nvn/driver.h"
@@ -477,11 +476,9 @@ bool create(VkContext& c, bool system_driver) {
 }  // namespace
 
 VkContext* vk() {
-    static VkContext context;
-    static bool ok = false;
-    static std::once_flag once;
-    std::call_once(once, [] {
-        ok = create(context, false);
+    static VkContext* const created = []() -> VkContext* {
+        static VkContext context;
+        bool ok = create(context, false);
         if (!ok && driver::custom()) {  // con el driver del usuario no arrancó: el del sistema, en este mismo arranque
             driver::give_up("could not create the instance, GPU or device");
             if (context.device) vkDestroyDevice(context.device, nullptr);
@@ -489,8 +486,9 @@ VkContext* vk() {
             context = VkContext{};
             ok = create(context, true);
         }
-    });
-    return ok ? &context : nullptr;
+        return ok ? &context : nullptr;
+    }();
+    return created;
 }
 
 }  // namespace nvn
