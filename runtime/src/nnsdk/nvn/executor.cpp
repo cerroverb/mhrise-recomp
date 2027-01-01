@@ -2285,7 +2285,7 @@ private:
     struct PoolMemo {
         uint64_t start = 0, size = 0;
     };
-    static constexpr int kPoolMemo = 256;  // by address, in steps of 4 MB
+    static constexpr int kPoolMemo = 4096;  // by address, in steps of 256 KB (several pools fit in 4 MB)
     PoolMemo pool_memo_[kPoolMemo];
     uint64_t pool_memo_generation_ = ~0ull;
     void reap_mirrors();
@@ -9684,7 +9684,7 @@ void Executor::preload_mirrors() {
 bool Executor::pool_range(uint64_t address, uint64_t* start, uint64_t* size) {
     const bool memo = !NVN_FLAG("no_pool_memo");
     const uint64_t generation = g_memory_pools.generation();  // antes de recorrer: lo que cambie durante, invalida el memo
-    PoolMemo& m = pool_memo_[(address >> 22) % kPoolMemo];
+    PoolMemo& m = pool_memo_[(address >> 18) % kPoolMemo];
     if (memo && generation == pool_memo_generation_ && m.size && address >= m.start && address < m.start + m.size) {
         if (prof_timing_) fine_.pool_memo++;
         *start = m.start;
