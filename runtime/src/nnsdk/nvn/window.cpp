@@ -337,6 +337,48 @@ private:
 };
 LsfgPacer g_lsfg_pacer;
 
+// <data>/latency_log: from the game's read of the controller to the frame on screen, every 10 s
+class InputLatency {
+public:
+    VkPresentTimeGOOGLE sent(int64_t input_ns) {
+        id_++;
+        sent_[id_ % kRing] = {id_, input_ns};
+        return {id_, 0};
+    }
+    void collect(VkDevice device, VkSwapchainKHR swapchain) {
+        static const auto get_past = reinterpret_cast<PFN_vkGetPastPresentationTimingGOOGLE>(
+            vkGetDeviceProcAddr(device, "vkGetPastPresentationTimingGOOGLE"));
+        VkPastPresentationTimingGOOGLE past[16];
+        uint32_t n = std::size(past);
+        if (get_past(device, swapchain, &n, past) < 0) return;
+        for (uint32_t k = 0; k < n; k++) {
+            const Sent& s = sent_[past[k].presentID % kRing];
+            if (s.id != past[k].presentID || !s.input_ns) continue;
+            const int64_t ns = static_cast<int64_t>(past[k].actualPresentTime) - s.input_ns;
+            sum_ns_ += ns, worst_ns_ = std::max(worst_ns_, ns), frames_++;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        if (now - logged_ < std::chrono::seconds(10)) return;
+        if (frames_)
+            NVN_LOG("latency: controller read to screen %.1f ms (worst %.1f, %d frames)\n", sum_ns_ / 1e6 / frames_, worst_ns_ / 1e6,
+                    frames_);
+        logged_ = now, sum_ns_ = worst_ns_ = 0, frames_ = 0;
+    }
+
+private:
+    static constexpr uint32_t kRing = 64;
+    struct Sent {
+        uint32_t id = 0;
+        int64_t input_ns = 0;
+    };
+    Sent sent_[kRing];
+    uint32_t id_ = 0;
+    int64_t sum_ns_ = 0, worst_ns_ = 0;
+    int frames_ = 0;
+    std::chrono::steady_clock::time_point logged_ = std::chrono::steady_clock::now();
+};
+InputLatency g_input_latency;
+
 // El reloj de MH Rise (16.0.1), en el objeto de via.Application (App = *(main+0x12950348)). Su bucle principal
 // (main+0x6b047c0) mide cada vuelta con GetSystemTick, ejecuta el frame (main+0x6b03fa4) y luego ESPERA (sleep de 1 ms,
 // y girando los últimos 2 ms) hasta que hayan pasado App+0x430 / App+0x434 frames de 60 Hz: base 60 y MaxFps 30 en
@@ -792,9 +834,12 @@ void show(nvn::Window& w, nvn::ResourceRef<nvn::Texture> source) {
         when.desiredPresentTime =
             static_cast<uint64_t>(generated_ns + lsfg::spacing_ns() + g_lsfg_pacer.margin_ns(c->device, w.swapchain));
     }
+    const bool measured = !generated_ns && c->display_timing && NVN_FLAG("latency_log");
+    if (measured) when = g_input_latency.sent(w.input_ns);
     {
         std::lock_guard queue_lock(vk_queue_mutex());
-        r = w.queue_image(image, generated_ns ? &when : nullptr);
+        r = w.queue_image(image, generated_ns || measured ? &when : nullptr);
+        if (measured) g_input_latency.collect(c->device, w.swapchain);
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         NVN_LOG("vkQueuePresentKHR: %s\n", vk_result_name(r));

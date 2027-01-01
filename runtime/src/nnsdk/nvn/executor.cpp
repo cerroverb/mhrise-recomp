@@ -12976,7 +12976,7 @@ public:
         start_locked();
         done_cv_.wait(lock, [&] { return presents_pending_ < 2; });  // dos frames por delante como mucho
         presents_pending_++;
-        jobs_.push_back({{}, &w, index, 0});
+        jobs_.push_back({{}, &w, index, 0, nullptr, nnsdk::last_input_read_ns()});
         work_cv_.notify_one();
     }
     uint64_t last_ticket() {
@@ -13019,6 +13019,7 @@ private:
         int index;
         uint64_t ticket;
         void* host_sync = nullptr;
+        int64_t input_ns = 0;
     };
     bool async() {
         if (++checks_ % 64 == 1) {  // mirar el fichero de vez en cuando, no en cada envío
@@ -13073,6 +13074,7 @@ private:
                 set_thread_nice(nice, "NvnSubmit");
             }
             if (job.window) {
+                job.window->input_ns = job.input_ns;
                 nvn::present(*job.window, job.index);
                 lock.lock();
                 presents_pending_--;

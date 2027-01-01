@@ -356,6 +356,7 @@ struct Window {
     VkResult queue_image(uint32_t index, const VkPresentTimeGOOGLE* when);
     int next_texture = 0;
     uint64_t presented = 0;
+    int64_t input_ns = 0;  // when the game read the controller for the frame being presented
     // nvnWindowSetCrop: la parte de la textura que va a la pantalla (ancho 0: entera). MH Rise dibuja a 1280x720 en
     // texturas de 1920x1080 y recorta.
     VkRect2D crop{};
