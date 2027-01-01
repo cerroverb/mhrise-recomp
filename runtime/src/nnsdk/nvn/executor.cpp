@@ -2120,6 +2120,23 @@ private:
     static constexpr uint64_t kMirrorMin = 1ull << 20, kMirrorPage = 64ull << 10, kMirrorBudget = 384ull << 20;
     std::map<uint64_t, Mirror> mirrors_;  // por dirección de inicio
     std::vector<Mirror> retired_mirrors_;
+    // The mirror that starts last at or before each of the addresses last looked up (as overlay_front_), kept while no
+    // mirror comes or goes
+    struct MirrorFront {
+        uint64_t address = 0, gen = 0, start = 0;
+        Mirror* mirror = nullptr;  // null: none starts at or before it
+    };
+    static constexpr size_t kMirrorFront = 64;
+    MirrorFront mirror_front_[kMirrorFront];
+    uint64_t mirror_front_gen_ = 1;
+    bool mirror_front_on_ = true;  // no_mirror_front (read_flags)
+    MirrorFront mirror_before(uint64_t address) {
+        MirrorFront& f = mirror_front_[(address * 0x9E3779B97F4A7C15ULL) >> 58];
+        if (mirror_front_on_ && f.address == address && f.gen == mirror_front_gen_) return f;
+        f = {address, mirror_front_gen_, 0, nullptr};
+        if (auto it = mirrors_.upper_bound(address); it != mirrors_.begin()) --it, f.start = it->first, f.mirror = &it->second;
+        return f;
+    }
     // DIAGNÓSTICO (sombras a cuadros de las Ruinas): lo que escribe la GPU (SSBO, CopyBuffer, render target, imagen) dentro
     // de un espejo. El espejo copia la memoria del juego, y lo de la GPU se queda en overlays e imágenes: quien lee el
     // espejo entero no lo ve. Sospechosa: la caché de sombras estáticas (0x5db12d8000+113 MB en la traza del 4-11, la lee
@@ -3799,6 +3816,7 @@ void Executor::read_flags() {
     buffer_cache_.front = !NVN_FLAG("no_vertex_front");
     watch_overlays_ = !NVN_FLAG("no_watch_overlays");
     overlay_front_on_ = !NVN_FLAG("no_overlay_front");
+    mirror_front_on_ = !NVN_FLAG("no_mirror_front");
     buffer_cache_.fast_scan = !NVN_FLAG("no_fast_index_scan");
     memo_pipeline_ = !NVN_FLAG("no_pipeline_memo");
     fast_bindless_ = !NVN_FLAG("no_fast_bindless");
@@ -9426,12 +9444,12 @@ const Executor::Mirror* Executor::mirror(uint64_t address, uint64_t size, VkDevi
     const VkDeviceSize align = std::max<VkDeviceSize>(c->props.limits.minStorageBufferOffsetAlignment, 16);
     Mirror* m = nullptr;
     uint64_t base = 0;
-    if (auto it = mirrors_.upper_bound(address); it != mirrors_.begin()) {
-        --it;
-        if (address + size <= it->first + it->second.size && (address - it->first) % align == 0) m = &it->second, base = it->first;
-    }
+    if (const MirrorFront before = mirror_before(address);
+        before.mirror && address + size <= before.start + before.mirror->size && (address - before.start) % align == 0)
+        m = before.mirror, base = before.start;
     if (!may_upload && (!m || m->checked != submit_index_)) return nullptr;
     if (!m) {
+        mirror_front_gen_++;
         if (auto it = mirrors_.find(address); it != mirrors_.end()) {  // más pequeño que esto: se sustituye
             mirror_bytes_ -= it->second.size * (it->second.direct ? Mirror::kVersions : 1);
             retired_mirrors_.push_back(std::move(it->second));
@@ -9749,6 +9767,7 @@ void Executor::reap_mirrors() {
             mirror_bytes_ -= it->second.size * (it->second.direct ? Mirror::kVersions : 1);
             destroy_mirror(it->second);
             it = mirrors_.erase(it);
+            mirror_front_gen_++;
         } else {
             ++it;
         }
