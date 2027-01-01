@@ -1966,6 +1966,10 @@ private:
     // olvida (command buffer nuevo).
     VkDescriptorSet bound_set1_ = VK_NULL_HANDLE;
     VkPipelineLayout bound_set1_layout_ = VK_NULL_HANDLE, bound_set0_layout_ = VK_NULL_HANDLE;
+    // Set 0 and its dynamic offsets, as last bound with bound_set0_layout_
+    VkDescriptorSet bound_set0_ = VK_NULL_HANDLE;
+    std::vector<uint32_t> bound_set0_offsets_;
+    bool skip_set0_ = true;  // no_skip_set0 (read_flags)
     uint64_t prof_copied_bytes_ = 0;
     // DEPURACIÓN (perfil): bytes copiados por (dirección, tamaño, si es SSBO y la etapa), para ver qué rangos pesan.
     std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> prof_copied_ranges_;  // clave -> (bytes, veces)
@@ -2834,7 +2838,7 @@ void Executor::begin() {
     cmd_ = f.cmd;
     submit_draws_ = draws_;
     bound_graphics_ = VK_NULL_HANDLE;  // un command buffer nuevo no tiene nada enlazado
-    bound_set1_ = VK_NULL_HANDLE;
+    bound_set0_ = bound_set1_ = VK_NULL_HANDLE;
     bound_set1_layout_ = bound_set0_layout_ = VK_NULL_HANDLE;
     dynamic_valid_ = false;
     memset(bound_vb_buf_, 0, sizeof bound_vb_buf_);
@@ -3789,6 +3793,7 @@ void Executor::read_flags() {
     cache_sets_ = !NVN_FLAG("no_set_cache");
     templates_ = NVN_FLAG("templates");
     skip_set1_ = !NVN_FLAG("no_skip_set1");
+    skip_set0_ = !NVN_FLAG("no_skip_set0");
     memo_layout_ = !NVN_FLAG("no_layout_memo");
     buffer_cache_.watch = NVN_FLAG("watch_vertices");
     buffer_cache_.front = !NVN_FLAG("no_vertex_front");
@@ -8880,10 +8885,14 @@ void Executor::draw(const cmd::Draw& in) {
     }
     const auto bind_t0 = prof_now();
     // Con otro layout que el del set 0 anterior, el set 1 enlazado puede quedar invalidado: se vuelve a enlazar.
-    if (l.pipeline != bound_set0_layout_) bound_set1_ = VK_NULL_HANDLE;
-    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, l.pipeline, 0, 1, &set,
-                            static_cast<uint32_t>(dynamic_offsets.size()), dynamic_offsets.data());
-    bound_set0_layout_ = l.pipeline;
+    if (l.pipeline != bound_set0_layout_) bound_set0_ = bound_set1_ = VK_NULL_HANDLE;
+    if (!skip_set0_ || set != bound_set0_ || dynamic_offsets != bound_set0_offsets_) {
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, l.pipeline, 0, 1, &set,
+                                static_cast<uint32_t>(dynamic_offsets.size()), dynamic_offsets.data());
+        bound_set0_ = set;
+        bound_set0_layout_ = l.pipeline;
+        bound_set0_offsets_ = dynamic_offsets;
+    }
     if (bindless) {  // tras el set 0: enlazar el 0 con otro layout invalida el 1
         if (skip_set1_ && bindless == bound_set1_ && l.pipeline == bound_set1_layout_) {
             if (prof_timing_) fine_.set1_skipped++;
